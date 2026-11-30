@@ -40,6 +40,7 @@ import { TapAnywherePrompt } from './components/TapAnywherePrompt.js';
 import { logManager } from './managers/LogManager.js';
 import { networkLogManager } from './managers/NetworkLogManager.js';
 import { analyticsManager } from './managers/AnalyticsManager.js';
+import { PositionManager } from './managers/PositionManager.js';
 import FeedbackQueueManager from './managers/FeedbackQueueManager.js';
 import PinManager from './managers/PinManager.js';
 import SyncStatusIndicator from './components/SyncStatusIndicator.js';
@@ -551,7 +552,21 @@ import debugLogger from './utils/DebugLogger.js';
       // button is the discoverable affordance and must stay.
       if (!this._isAlwaysOn()) {
         // Create floating entry button (pass shadow root)
-        this.floatingButton.create(() => this._toggleFeedbackMode(), this.shadowRoot);
+        this.floatingButton.create(() => {
+          if (this.positionManager?.wasDrag()) return; // click that ended a drag
+          this._toggleFeedbackMode();
+        }, this.shadowRoot);
+        // Visitor drag/keyboard reposition (v2). dragEnabled:false is a kill switch.
+        if (this.projectData?.widgetSettings?.dragEnabled !== false) {
+          this.positionManager = new PositionManager({
+            button: this.floatingButton.button,
+            host: this.shadowHost,
+            shadowRoot: this.shadowRoot,
+            projectId: this.config.projectId,
+            defaultCorner: resolveWidgetPosition(this.projectData?.widgetSettings?.position),
+            track: (name) => analyticsManager.trackEvent(name),
+          });
+        }
         if (this.isDisabled) {
           this.floatingButton.setDisabled(true);
         }
@@ -1072,6 +1087,8 @@ import debugLogger from './utils/DebugLogger.js';
 
       // Exit feedback mode
       this._exitFeedbackMode();
+
+      this.positionManager?.destroy();
 
       // Destroy floating button
       if (this.floatingButton) {
