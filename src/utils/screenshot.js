@@ -1170,17 +1170,9 @@ async function captureDOMScreenshot(options = {}) {
     await (options.snapshot || _snapshotDOM());
   const timingSnapshot = performance.now();
 
-  const endInlineBudget = _startInlineBudget();
-
-  // 4f. Inline <img> srcs as base64 (existing 512 KB per-asset cap applies)
-  const imgEls = [...clone.querySelectorAll('img[src]')];
-  await Promise.allSettled(imgEls.map(async img => {
-    const src = img.getAttribute('src');
-    if (!src || src.startsWith('data:')) return;
-    const absolute = new URL(src, location.href).href;
-    const dataURI = await _fetchAsDataURI(absolute);
-    if (dataURI) img.setAttribute('src', dataURI);
-  }));
+  // CSS first, with its own budget: images and fonts used to share one 5 s budget and
+  // starved the stylesheets, so the renderer got unstyled HTML (#121).
+  let endInlineBudget = _startInlineBudget();
 
   // 4g. Inline <link rel="stylesheet"> — skip files > 200 KB to avoid bloat
   //     from CSS frameworks; strip comments from those we do inline.
@@ -1212,6 +1204,19 @@ async function captureDOMScreenshot(options = {}) {
     const css = style.textContent;
     if (!css || !css.includes('@import')) return;
     style.textContent = await _resolveCSSImports(css, location.href);
+  }));
+
+  endInlineBudget();
+  endInlineBudget = _startInlineBudget();
+
+  // 4f. Inline <img> srcs as base64 (existing 512 KB per-asset cap applies)
+  const imgEls = [...clone.querySelectorAll('img[src]')];
+  await Promise.allSettled(imgEls.map(async img => {
+    const src = img.getAttribute('src');
+    if (!src || src.startsWith('data:')) return;
+    const absolute = new URL(src, location.href).href;
+    const dataURI = await _fetchAsDataURI(absolute);
+    if (dataURI) img.setAttribute('src', dataURI);
   }));
 
   // 4h. Inline background-image style attributes — skip if result exceeds 100 KB
@@ -1369,7 +1374,11 @@ async function renderURLImage(params, signal) {
     scrollY: params.scrollY,
   }, signal);
 
-  if (!response.ok) throw new Error(`URL renderer responded with ${response.status}`);
+  if (!response.ok) {
+    const err = new Error(`URL renderer responded with ${response.status}`);
+    err.status = response.status;
+    throw err;
+  }
 
   const json = await response.json();
   return `data:image/${json.format};base64,${json.image}`;
@@ -1464,8 +1473,18 @@ function urlCaptureSkipReason(renderMode) {
 }
 
 /** Record a non-abort URL capture failure so later comments on this page go straight to DOM capture. */
+// A 422 (flat-colour frame) can be a transient preloader/animation state, so one
+// alone must not downgrade every later comment on the page (#122): two in a row do.
+const _url422Strikes = new Map();
 function markUrlCaptureFailed(err) {
-  if (err?.name !== 'AbortError') _urlCaptureFailed.add(_pageKey());
+  if (err?.name === 'AbortError') return;
+  const key = _pageKey();
+  if (err?.status === 422) {
+    const n = (_url422Strikes.get(key) || 0) + 1;
+    _url422Strikes.set(key, n);
+    if (n < 2) return;
+  }
+  _urlCaptureFailed.add(key);
 }
 
 /**
