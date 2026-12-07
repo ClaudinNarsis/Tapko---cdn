@@ -571,7 +571,8 @@ async function _resolveCSSImports(css, baseUrl, depth = 0) {
         const absolute = new URL(href, baseUrl).href;
         const res = await _assetFetch(absolute);
         if (!res.ok) return { original, replacement: original };
-        const importedCss = await _resolveCSSImports(await res.text(), absolute, depth + 1);
+        // url()s in the imported sheet are relative to IT, not to the importer.
+        const importedCss = _absolutizeCSSUrls(await _resolveCSSImports(await res.text(), absolute, depth + 1), absolute);
         return { original, replacement: importedCss };
       } catch {
         return { original, replacement: original };
@@ -587,27 +588,72 @@ async function _resolveCSSImports(css, baseUrl, depth = 0) {
   return result;
 }
 
+const FONT_URL = /\.(woff2?|ttf|eot|otf)(\?.*)?$/i;
+const FONT_MAX_BYTES = 400 * 1024;          // per font file
+const FONT_BUDGET_BYTES = 2 * 1024 * 1024;  // all inlined fonts of one capture
+
+/** Absolute URL for a CSS url() value, or null for data:/unparseable ones. */
+function _absoluteCSSUrl(href, baseUrl) {
+  if (!href || href.startsWith('data:') || href.startsWith('#')) return null;
+  try { return new URL(href, baseUrl).href; } catch { return null; }
+}
+
+/** Rewrite every relative url() in a CSS string to an absolute one (no fetching). */
+function _absolutizeCSSUrls(css, baseUrl) {
+  return css.replace(/url\(\s*["']?([^"')]+)["']?\s*\)/g, (all, href) => {
+    const abs = _absoluteCSSUrl(href.trim(), baseUrl);
+    return abs ? `url("${abs}")` : all;
+  });
+}
+
+/**
+ * Font files this page actually fetched (resource timing), so only the faces
+ * in use are inlined, not every unicode-range subset a font CSS declares.
+ */
+function _loadedFontUrls() {
+  try {
+    return new Set(performance.getEntriesByType('resource')
+      .filter(e => FONT_URL.test(e.name) || /^https:\/\/fonts\.gstatic\.com\//.test(e.name))
+      .map(e => e.name));
+  } catch { return new Set(); }
+}
+
 /**
  * Inline all url() references inside a CSS string. Returns the modified CSS.
- * Skips web font resources — they add 200–400 KB each with no meaningful
- * impact on the renderer output (the renderer fetches them live instead; see
- * renderController.js _waitAndFreeze, which explicitly waits on
- * document.fonts.ready for this reason).
+ * Every url() that is not inlined is made absolute: the renderer opens the
+ * snapshot with <base href> = the page URL, so a url() relative to an external
+ * stylesheet (../media/font.woff2) would resolve against the wrong path.
+ *
+ * Fonts: the renderer's origin (tapko-render.invalid) is cross-origin to the
+ * site, and a font served without CORS headers for it is blocked, so the
+ * render falls back to a system font (lusion.co, #127). With a `fonts`
+ * context ({ loaded: Set, bytesLeft }), fonts the page loaded are inlined
+ * from the visitor's browser (same origin, warm cache) up to a byte budget.
  */
-async function _inlineCSSUrls(css, baseUrl) {
+async function _inlineCSSUrls(css, baseUrl, fonts = null) {
   css = await _resolveCSSImports(css, baseUrl);
   const urlPattern = /url\(\s*["']?([^"')]+)["']?\s*\)/g;
   const matches = [...css.matchAll(urlPattern)];
   const replacements = await Promise.allSettled(
     matches.map(async m => {
       const original = m[0];
-      const href = m[1];
-      if (href.startsWith('data:')) return { original, replacement: original };
-      // Skip web fonts — no layout value in a headless renderer
-      if (/\.(woff2?|ttf|eot|otf)(\?.*)?$/i.test(href)) return { original, replacement: original };
-      const absolute = new URL(href, baseUrl).href;
+      const absolute = _absoluteCSSUrl(m[1].trim(), baseUrl);
+      if (!absolute) return { original, replacement: original };
+      const keep = { original, replacement: `url("${absolute}")` };
+      if (FONT_URL.test(absolute) || (fonts && fonts.loaded.has(absolute))) {
+        if (!fonts || !fonts.loaded.has(absolute) || fonts.bytesLeft <= 0) return keep;
+        const dataURI = await _fetchAsDataURI(absolute, Math.min(FONT_MAX_BYTES, fonts.bytesLeft));
+        if (!dataURI) return keep;
+        const b64 = dataURI.slice(dataURI.indexOf(',') + 1);
+        const bytes = Math.floor(b64.length * 3 / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0);
+        if (bytes > fonts.bytesLeft) return keep;
+        fonts.bytesLeft -= bytes;
+        const ext = (absolute.match(FONT_URL) || [])[1];
+        const mime = ext ? `font/${ext.toLowerCase()}` : 'font/woff2';
+        return { original, replacement: `url("${dataURI.replace(/^data:[^;,]*/, `data:${mime}`)}")` };
+      }
       const dataURI = await _fetchAsDataURI(absolute);
-      return { original, replacement: dataURI ? `url("${dataURI}")` : original };
+      return dataURI ? { original, replacement: `url("${dataURI}")` } : keep;
     })
   );
   let result = css;
@@ -617,6 +663,19 @@ async function _inlineCSSUrls(css, baseUrl) {
     }
   }
   return result;
+}
+
+/**
+ * <style> blocks: resolve @import, then inline the fonts of each @font-face
+ * rule (next/font and similar inject @font-face into <style> with page-relative
+ * URLs). Other url()s stay as they are; the renderer fetches them via <base>.
+ */
+async function _inlineFontFaces(css, baseUrl, fonts) {
+  css = await _resolveCSSImports(css, baseUrl);
+  const blocks = [...new Set(css.match(/@font-face\s*\{[^}]*\}/g) || [])];
+  const done = await Promise.all(blocks.map(b => _inlineCSSUrls(b, baseUrl, fonts).catch(() => b)));
+  blocks.forEach((b, i) => { if (done[i] !== b) css = css.split(b).join(done[i]); });
+  return css;
 }
 
 // ---------------------------------------------------------------------------
@@ -1194,7 +1253,7 @@ function _dedupeStyleDataURIs(clone, minBytes = 20 * 1024) {
   const re = /url\(\s*(["']?)(data:[^"')]+)\1\s*\)/g;
   const styles = [...clone.querySelectorAll('style')];
   const counts = new Map();
-  styles.forEach(st => { for (const m of st.textContent.matchAll(re)) if (m[2].length >= minBytes) counts.set(m[2], (counts.get(m[2]) || 0) + 1); });
+  styles.forEach(st => { for (const m of st.textContent.matchAll(re)) if (m[2].length >= minBytes && !m[2].startsWith('data:font/')) counts.set(m[2], (counts.get(m[2]) || 0) + 1); });
   const dups = [...counts].filter(([, n]) => n > 1).map(([uri]) => uri);
   if (!dups.length) return;
   const names = new Map(dups.map((uri, i) => [uri, `--tapko-d${i}`]));
@@ -1225,6 +1284,7 @@ async function captureDOMScreenshot(options = {}) {
   // CSS first, with its own budget: images and fonts used to share one 5 s budget and
   // starved the stylesheets, so the renderer got unstyled HTML (#121).
   let endInlineBudget = _startInlineBudget();
+  const fonts = { loaded: _loadedFontUrls(), bytesLeft: FONT_BUDGET_BYTES };
 
   // 4g. Inline <link rel="stylesheet"> — skip files > 200 KB to avoid bloat
   //     from CSS frameworks; strip comments from those we do inline.
@@ -1239,7 +1299,7 @@ async function captureDOMScreenshot(options = {}) {
       let css = await res.text();
       if (_measureBytes(css) > 200 * 1024) return; // leave <link> tag, skip inlining
       css = css.replace(/\/\*[\s\S]*?\*\//g, ''); // strip CSS comments
-      css = await _inlineCSSUrls(css, absolute);
+      css = await _inlineCSSUrls(css, absolute, fonts);
       const style = document.createElement('style');
       style.textContent = css;
       link.replaceWith(style);
@@ -1254,8 +1314,10 @@ async function captureDOMScreenshot(options = {}) {
   const styleEls = [...clone.querySelectorAll('style')];
   await Promise.allSettled(styleEls.map(async style => {
     const css = style.textContent;
-    if (!css || !css.includes('@import')) return;
-    style.textContent = await _resolveCSSImports(css, location.href);
+    if (!css || !/@import|@font-face/.test(css)) return;
+    style.textContent = css.includes('@font-face')
+      ? await _inlineFontFaces(css, location.href, fonts)
+      : await _resolveCSSImports(css, location.href);
   }));
 
   endInlineBudget();
@@ -1684,6 +1746,9 @@ export {
   dataURLToBlob,
   loadHtmlToImage as importHtmlToImage,
   _resolveCSSImports,
+  _inlineCSSUrls,
+  _inlineFontFaces,
+  _loadedFontUrls,
   _credentialsFor,
   _fetchAsDataURI,
   _serialiseClone,
