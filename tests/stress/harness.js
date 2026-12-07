@@ -11,6 +11,7 @@
 const { chromium } = require(process.env.PW_PATH || 'playwright');
 const fs = require('fs');
 const path = require('path');
+const { submitPairing, attachRapid, describeWait } = require('./attach');
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((a, v, i, arr) => (v.startsWith('--') ? a.concat([[v.slice(2), arr[i + 1]]]) : a), []));
 const DPR = Number(args.dpr || 1);
@@ -20,6 +21,7 @@ let SCROLLS = args.scrolls && args.scrolls !== 'auto' ? args.scrolls.split(',').
 const OUT = path.resolve(args.out || `runs/dpr${DPR}-${MODE}-${RENDER}`);
 const WIDGET = path.resolve(args.widget || '../../dist/tapko-widget.js');
 const SCENARIO = args.scenario || 'default';
+const UPLOAD_WAIT_MS = 70000; // per-comment upload wait cap (not a widget timing)
 const URL_ = args.url; if (!URL_) { console.error('--url is required'); process.exit(2); }
 const W = Number(args.width || 1440), H = Number(args.height || 900);
 const PROFILE = path.resolve(args.profile || `profiles/p-${process.pid}`);
@@ -50,7 +52,7 @@ const results = [];
   page.on('console', m => { const t = m.text(); if (/\[Tapko\]|Tapko Renderer|screenshot/i.test(t) && !/Timing|S3\]|API\]/.test(t)) fs.appendFileSync(path.join(OUT, 'console.txt'), `${m.type()} ${t.slice(0, 400)}\n`); });
   page.on('pageerror', e => fs.appendFileSync(path.join(OUT, 'console.txt'), `PAGEERROR ${e.message}\n`));
 
-  let uploadN = 0; let lastUpload = null;
+  let uploadN = 0; let lastUpload = null; const uploads = []; const pairings = [];
   // Only API/upload hosts are routed: Playwright interception bypasses the
   // HTTP cache, and routing everything made the widget's asset inlining
   // re-download the whole site (15-20 s "inline" stages that real users,
@@ -61,7 +63,7 @@ const results = [];
     if (u.startsWith('https://tapko-fake-upload.test/')) {
       const name = decodeURIComponent(u.split('/').pop());
       const buf = req.postDataBuffer();
-      if (buf && /screenshot|\.(png|jpe?g|webp)$/i.test(name)) { const f = path.join(OUT, `upload-${++uploadN}-${name.replace(/[^\w.-]/g, '_')}`); fs.writeFileSync(f, buf); lastUpload = f; }
+      if (buf && /screenshot|\.(png|jpe?g|webp)$/i.test(name)) { const f = path.join(OUT, `upload-${++uploadN}-${name.replace(/[^\w.-]/g, '_')}`); fs.writeFileSync(f, buf); lastUpload = f; uploads.push({ name, file: path.basename(f) }); }
       return route.fulfill({ status: 200, body: '' });
     }
     if (SCENARIO === 'rendererdown' && u.endsWith('/render')) { renders.push({ kind: 'aborted' }); return route.abort('connectionrefused'); }
@@ -71,6 +73,7 @@ const results = [];
       return route.fulfill({ json: { success: true, data: { uploadUrl: `https://tapko-fake-upload.test/${encodeURIComponent(body.fileName || 'file')}`, key, bucket: 'fake', url: `https://tapko-fake-upload.test/${key}` } } });
     }
     if (req.method() !== 'GET' && /\/(feedback\/submit|comments|feedback)(\b|\/|\?)/.test(u) && !u.includes('/render')) {
+      try { const p = submitPairing(JSON.parse(req.postData() || '{}')); if (p) pairings.push(p); } catch { /* not JSON */ }
       return route.fulfill({ json: { success: true, data: { feedbackId: 'harness-' + Date.now(), id: 'harness' } } });
     }
     if (u.includes('/project?')) {
@@ -166,16 +169,16 @@ const results = [];
     if (SCENARIO === 'midscroll') { for (let k = 0; k < 6; k++) { await page.mouse.wheel(0, 400); await page.waitForTimeout(80); } }
     // Wait until a screenshot upload lands, or 70s.
     // rapid: do not wait for the upload; go straight to the next comment.
-    while (SCENARIO !== 'rapid' && Date.now() - ts < 70000 && uploadN === upBefore) await page.waitForTimeout(500);
+    while (SCENARIO !== 'rapid' && Date.now() - ts < UPLOAD_WAIT_MS && uploadN === upBefore) await page.waitForTimeout(500);
     const sySub = await page.evaluate(() => Math.round(scrollY));
-    const r = { i, target, sy, syAfterSubmit: sySub, click: [cx, cy], ms: Date.now() - ts, renders: renders.slice(before), upload: uploadN > upBefore ? path.basename(lastUpload) : null };
+    const r = { i, target, sy, syAfterSubmit: sySub, click: [cx, cy], ...(SCENARIO === 'rapid' ? { ms: Date.now() - ts } : describeWait(Date.now() - ts, uploadN > upBefore, UPLOAD_WAIT_MS)), renders: renders.slice(before), upload: uploadN > upBefore ? path.basename(lastUpload) : null };
     results.push(r);
     log(`#${i} y=${target} sy=${sy} -> upload=${r.upload} renders=${JSON.stringify(r.renders)}`);
     await page.waitForTimeout(1500);
     await page.evaluate(() => window.Tapko.closeAll && window.Tapko.closeAll()).catch(() => {});
     await page.evaluate(() => window.Tapko.exitFeedbackMode()).catch(() => {});
   }
-  if (SCENARIO === 'rapid') { const t = Date.now(); while (Date.now() - t < 120000 && uploadN < SCROLLS.length) await page.waitForTimeout(1000); log(`rapid: ${uploadN}/${SCROLLS.length} uploads`); }
+  if (SCENARIO === 'rapid') { const t = Date.now(); while (Date.now() - t < 120000 && (uploadN < SCROLLS.length || pairings.length < uploadN)) await page.waitForTimeout(1000); log(`rapid: ${uploadN}/${SCROLLS.length} uploads`); attachRapid(results, uploads, pairings); }
   fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify(results, null, 1));
   // Chrome can hang on close with a live WebGL page; don't let it block the run.
   await Promise.race([ctx.close(), new Promise(r => setTimeout(r, 10000))]);
