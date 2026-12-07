@@ -979,9 +979,14 @@ async function _snapshotDOM(maxWaitMs = 300) {
     // one (scrollY is unchanged, so scroll handlers are no-ops) before our
     // next rAF, so the page's redraw is queued ahead of our read.
     let nudged = false;
+    // The user scrolling during the wait (right after Submit) would move the
+    // page under the snapshot: stop waiting for canvas frames and take it now,
+    // so at most one frame of scroll leaks in (#125).
+    const sx = window.scrollX, sy = window.scrollY;
+    const scrolled = () => window.scrollX !== sx || window.scrollY !== sy;
     const tick = () => {
       if (done) return;
-      if (_collectCanvasFrames(frames) || Date.now() - t0 > maxWaitMs) return finish();
+      if (scrolled() || _collectCanvasFrames(frames) || Date.now() - t0 > maxWaitMs) return finish();
       if (!nudged) { nudged = true; window.dispatchEvent(new Event('scroll')); }
       requestAnimationFrame(tick);
     };
@@ -1599,7 +1604,8 @@ async function captureScreenshot(options = {}) {
     // Snapshot the live DOM now, before the URL attempt: the fallback must
     // show what the user saw when they submitted, not the page 20+ s later
     // (scrolled on, animations moved, preloader states changed).
-    const snapshot = _snapshotDOM();
+    // A caller that snapshotted at the moment of Submit passes it in (#125).
+    const snapshot = options.snapshot || _snapshotDOM();
     snapshot.catch(() => {});
     let captureOverlay = null;
     if (options.shadowRoot) {
