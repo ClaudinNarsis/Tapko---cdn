@@ -877,6 +877,36 @@ function _canvasToDataURI(live) {
   return null;
 }
 
+/**
+ * JPEG data URI of the frame a live <video> is showing, or null (no decoded
+ * frame yet, off screen, cross-origin taint, or over the snapshot cap). Drawn
+ * at the element's CSS box times the page DPR, never above the video's own size.
+ */
+function _videoFrameToDataURI(live, viewportWidth, viewportHeight) {
+  if (!live || live.readyState < 2 || !live.videoWidth || !live.videoHeight) return null; // < HAVE_CURRENT_DATA
+  const r = live.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < viewportHeight && r.right > 0 && r.left < viewportWidth)) return null;
+  const dpr = window.devicePixelRatio || 1;
+  const k = Math.min(1, (r.width * dpr) / live.videoWidth, (r.height * dpr) / live.videoHeight);
+  const c = document.createElement('canvas');
+  try {
+    for (const [scale, q] of [[1, 0.7], [0.6, 0.6], [0.4, 0.5]]) {
+      c.width = Math.max(1, Math.round(live.videoWidth * k * scale));
+      c.height = Math.max(1, Math.round(live.videoHeight * k * scale));
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(live, 0, 0, c.width, c.height);
+      const uri = c.toDataURL('image/jpeg', q); // throws on a cross-origin (tainted) video
+      if (uri.length <= CANVAS_SNAPSHOT_MAX_BYTES) return uri;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    c.width = c.height = 0;
+  }
+}
+
 /** True when any sampled pixel of the canvas is not fully opaque. */
 function _canvasHasAlpha(live) {
   try {
@@ -1054,6 +1084,23 @@ function _snapshotDOMSync(glFrames) {
       img.src = dataURI;
       cloneCanvas.replaceWith(img);
     } catch { /* tainted canvas — leave as-is */ }
+  });
+
+  // 3c. (same index pairing as canvases) A playing <video> is not part of the
+  //     clone's state: the renderer would reload it from its src, usually
+  //     showing nothing or the CSS background behind it (cuberto.com's hero,
+  //     #129). Bake the frame the user saw in as the poster and stop the clone
+  //     from loading the video, so the poster is what gets painted.
+  const videoEls = [...clone.querySelectorAll('video')];
+  const liveVideos = [...document.querySelectorAll('video')];
+  videoEls.forEach((cloneVideo, i) => {
+    const frame = _videoFrameToDataURI(liveVideos[i], viewportWidth, viewportHeight);
+    if (!frame) return;
+    cloneVideo.setAttribute('poster', frame);
+    cloneVideo.removeAttribute('src');
+    cloneVideo.removeAttribute('autoplay');
+    cloneVideo.setAttribute('preload', 'none');
+    cloneVideo.querySelectorAll('source').forEach(el => el.remove());
   });
 
   // 4j. Inline same-origin <iframe> content. cloneNode(true) only copies the
