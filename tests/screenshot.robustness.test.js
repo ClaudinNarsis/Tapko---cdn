@@ -291,3 +291,43 @@ describe('heavy page payload reduction', () => {
     expect(enc).not.toHaveBeenCalledWith('image/jpeg', expect.anything());
   });
 });
+
+// #125: a scroll during the canvas-frame wait must end the wait, not leak into the snapshot.
+describe('_snapshotDOM — stops waiting when the page scrolls', () => {
+  let rafs;
+  beforeEach(() => {
+    vi.resetModules();
+    document.body.innerHTML = '<canvas id="gl" width="100" height="100"></canvas>';
+    document.getElementById('gl').getBoundingClientRect = () => rect(0, 0, 1024, 768);
+    // A WebGL canvas that never reads back (buffer always transparent).
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(() => ({
+      drawImage: () => {}, getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(w * h * 4) })
+    }));
+    rafs = [];
+    vi.stubGlobal('requestAnimationFrame', cb => { rafs.push(cb); return rafs.length; });
+    window.scrollY = 0;
+  });
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); window.scrollY = 0; });
+
+  const flushFrame = () => { const cbs = rafs.splice(0); cbs.forEach(cb => cb()); };
+
+  it('keeps polling for a canvas frame while the page is still', async () => {
+    const { _snapshotDOM } = await import('../src/utils/screenshot.js');
+    let resolved = false;
+    _snapshotDOM(10000).then(() => { resolved = true; });
+    for (let i = 0; i < 3; i++) flushFrame();
+    await Promise.resolve();
+    expect(resolved).toBe(false);
+  });
+
+  it('snapshots on the next frame once the user scrolls', async () => {
+    const { _snapshotDOM } = await import('../src/utils/screenshot.js');
+    const p = _snapshotDOM(10000);
+    flushFrame();
+    window.scrollY = 400;
+    flushFrame();
+    const snap = await p;
+    expect(snap.scrollY).toBe(400);
+    expect(rafs).toHaveLength(0);
+  });
+});

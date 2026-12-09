@@ -1110,6 +1110,18 @@ class CommentCard {
     // replaces the card contents (used to composite the overlay later).
     const widgetOverlay = this._precaptureEligible() ? this._buildWidgetOverlay() : null;
 
+    // DOM-capture path (renderMode html, live canvas, URL capture failed here):
+    // snapshot the page NOW, before the first await. The blocking capture
+    // below waits on the loading state, rAF and a settle delay before it reads
+    // scroll and layout, so a user who scrolls right after Submit got the
+    // section they scrolled to (#125). Skipped when the pin is off screen:
+    // that capture scrolls the pin into view first.
+    let submitSnapshot = null;
+    if (this._domCaptureAtSubmit(widgetOverlay)) {
+      submitSnapshot = { snapshot: _snapshotDOM(), widgetOverlay: this._buildWidgetOverlay() };
+      submitSnapshot.snapshot.catch(() => {});
+    }
+
     // Close the card instantly; the draft pin shows a "saving" ring while the
     // screenshot/queue work finishes (no blocking text).
     this.card.style.display = 'none';
@@ -1137,7 +1149,9 @@ class CommentCard {
       if (!this.screenshot && !deferred && !this.screenshotProvider) {
         // DOM mode, pre-capture invalid/failed, or pin off-screen: blocking capture (time-budgeted).
         captureOutcome = captureOutcome === 'existing' ? 'blocking' : `${captureOutcome}+blocking`;
-        await this._captureScreenshot(textarea);
+        // A submit-time snapshot is only valid on the DOM path it was taken
+        // for; a pre-capture that failed or went stale here re-snapshots.
+        await this._captureScreenshot(textarea, captureOutcome === 'blocking' ? submitSnapshot : null);
       }
     }
     const captureMs = performance.now() - submitStart;
@@ -1584,7 +1598,24 @@ class CommentCard {
   /**
    * Capture screenshot helper
    */
-  async _captureScreenshot(textarea) {
+  /**
+   * True when a queued submit will take the blocking DOM capture with the pin
+   * already in view, so the page can be snapshotted at the moment of Submit.
+   */
+  _domCaptureAtSubmit(widgetOverlay) {
+    if (widgetOverlay || this.screenshot || this.screenshotProvider || !CONFIG.API.rendererUrl) return false;
+    // Local mode at DPR 1 tries getDisplayMedia first; a DOM snapshot would be wasted work.
+    if (this.screenshotMode === 'local' && (window.devicePixelRatio || 1) <= 1) return false;
+    return this._isPinVisible();
+  }
+
+  /**
+   * @param {HTMLTextAreaElement} textarea
+   * @param {?{snapshot: Promise, widgetOverlay: Object}} [atSubmit] - DOM
+   *   snapshot and overlay geometry taken at the moment of Submit; used
+   *   instead of re-reading the page after the waits below.
+   */
+  async _captureScreenshot(textarea, atSubmit = null) {
     this._showLoading('Capturing screenshot...');
 
     // First, scroll pin to center if it's not visible
@@ -1624,7 +1655,7 @@ class CommentCard {
     // Snapshot pin and card positions BEFORE the shadow host is hidden by captureViewportScreenshot.
     // These are passed as widgetOverlay so the canvas compositing step can paint them on top
     // of the captured frame without ever re-showing the shadow host (which caused GPU crashes).
-    const widgetOverlay = this._buildWidgetOverlay();
+    const widgetOverlay = atSubmit ? atSubmit.widgetOverlay : this._buildWidgetOverlay();
 
     await new Promise(resolve => requestAnimationFrame(resolve));
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -1635,7 +1666,8 @@ class CommentCard {
         keepWidgetVisible: false,
         widgetOverlay,
         renderMode: this.renderMode,
-        screenshotMode: this.screenshotMode
+        screenshotMode: this.screenshotMode,
+        ...(atSubmit ? { snapshot: atSubmit.snapshot } : {})
       });
 
       if (screenshotData) {

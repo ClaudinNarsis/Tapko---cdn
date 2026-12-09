@@ -10,6 +10,7 @@ const captureScreenshot = vi.fn().mockResolvedValue(null);
 const captureDOMScreenshot = vi.fn();
 const urlCaptureSkipReason = vi.fn(() => null);
 const markUrlCaptureFailed = vi.fn();
+const snapshotDOM = vi.fn(() => Promise.resolve({ clone: 'snap' }));
 vi.mock('../src/utils/screenshot.js', () => ({
   captureScreenshot: (...a) => captureScreenshot(...a),
   dataURLToBlob: () => new Blob([new Uint8Array([1])], { type: 'image/jpeg' }),
@@ -21,7 +22,7 @@ vi.mock('../src/utils/screenshot.js', () => ({
   captureDOMScreenshot: (...a) => captureDOMScreenshot(...a),
   urlCaptureSkipReason: (...a) => urlCaptureSkipReason(...a),
   markUrlCaptureFailed: (...a) => markUrlCaptureFailed(...a),
-  _snapshotDOM: () => Promise.resolve({ clone: 'snap' })
+  _snapshotDOM: (...a) => snapshotDOM(...a)
 }));
 
 // CONFIG is frozen; a mutable stand-in lets tests toggle the renderer URL.
@@ -53,6 +54,7 @@ describe('CommentCard — non-blocking submit', () => {
     captureDOMScreenshot.mockReset();
     urlCaptureSkipReason.mockReturnValue(null);
     markUrlCaptureFailed.mockClear();
+    snapshotDOM.mockClear();
     enqueue = vi.fn().mockResolvedValue('q1');
     window.Tapko = { queueManager: { initialized: true, enqueue, processQueue: vi.fn() } };
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -173,5 +175,32 @@ describe('CommentCard — non-blocking submit', () => {
     const domOpts = captureDOMScreenshot.mock.calls[0][0];
     expect(domOpts.widgetOverlay).toBeTruthy();
     await expect(domOpts.snapshot).resolves.toEqual({ clone: 'snap' });
+  });
+  // #125 basement.studio S-midscroll: the DOM capture showed the section the
+  // user scrolled to after Submit. The blocking path awaited (loading state,
+  // pin scroll, rAF, 50 ms, canvas frame polling) before reading scroll/layout.
+  it('DOM path: snapshots the page synchronously at Submit and captures from that snapshot', async () => {
+    urlCaptureSkipReason.mockReturnValue('a live canvas fills the viewport');
+    const card = makeCard();
+    await vi.advanceTimersByTimeAsync(1100);
+    const submit = card._submitQueued('hello', card.card.querySelector('textarea'));
+    expect(snapshotDOM).toHaveBeenCalledTimes(1); // before the first await returned
+    await vi.advanceTimersByTimeAsync(1000);
+    await submit;
+    const opts = captureScreenshot.mock.calls[0][0];
+    await expect(opts.snapshot).resolves.toEqual({ clone: 'snap' });
+    expect(opts.widgetOverlay).toBeTruthy();
+  });
+
+  it('DOM path: no early snapshot when the pin is off screen (capture scrolls it into view first)', async () => {
+    const card = makeCard();
+    card.renderMode = 'html';
+    card._isPinVisible = () => false;
+    card._scrollPinToCenter = async () => {};
+    const submit = card._submitQueued('hello', card.card.querySelector('textarea'));
+    await vi.advanceTimersByTimeAsync(1000);
+    await submit;
+    expect(snapshotDOM).not.toHaveBeenCalled();
+    expect(captureScreenshot.mock.calls[0][0].snapshot).toBeUndefined();
   });
 });

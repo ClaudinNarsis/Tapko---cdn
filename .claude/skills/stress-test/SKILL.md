@@ -40,6 +40,8 @@ The summary only counts uploads. **Pass/fail on content means opening every `she
 Scenario checks:
 - `S-annotate` uploads nothing by design; check `annotate-*.png` shows the drawing canvas over a correct screenshot.
 - `S-rendererdown`: comments still submit, no hang.
+  A comment with `"note": "waited-for-upload cap"` (and `ms: null`) means the harness gave up after its 70 s upload wait, not that the widget hung; check `console.txt` for the queued comment and pin.
+- `S-rapid`: the harness does not wait per comment, so after the queue drains it attaches each upload to its comment from the `/feedback/submit` payload (`"pairedBy": "submit"` in `results.json`). Rows marked `"pairedBy": "order"` fell back to arrival order, which can swap neighbours because the queue uploads two at a time. `renders` stays empty in rapid rows.
 - `S-midscroll`: `scrolled-after-submit` is expected; the capture must still match the truth. A miss within ~200 ms of Submit is a known limit.
 - M3 (local, DPR 1) can't auto-accept getDisplayMedia in automated Chrome, so only its DOM fallback is tested. Tell the user to check it by hand.
 
