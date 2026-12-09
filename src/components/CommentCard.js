@@ -1091,6 +1091,9 @@ class CommentCard {
 
     } catch (error) {
       console.error('[Tapko] Submit error:', error);
+      // Bring the card back so the error is visible
+      if (this.card) this.card.style.display = '';
+      this.pinMarker?.classList.remove(`${CONFIG.CLASS_PREFIX}saving`);
       this._showError('Failed to submit comment. Please try again.');
       this.isSubmitting = false;
     }
@@ -1119,7 +1122,10 @@ class CommentCard {
       submitSnapshot.snapshot.catch(() => {});
     }
 
-    this._showLoading('Preparing...');
+    // Close the card instantly; the draft pin shows a "saving" ring while the
+    // screenshot/queue work finishes (no blocking text).
+    this.card.style.display = 'none';
+    this.pinMarker?.classList.add(`${CONFIG.CLASS_PREFIX}saving`);
 
     // 1. Screenshot: use an existing one, otherwise wait at most
     //    SUBMIT_CAPTURE_WAIT_MS for the pre-capture; if it is not ready the
@@ -1212,9 +1218,6 @@ class CommentCard {
     console.log('[Tapko Queue] Feedback queued successfully:', queueId);
     console.log(`[Tapko Timing] Submit to queued: ${(performance.now() - submitStart).toFixed(0)}ms (screenshot wait ${captureMs.toFixed(0)}ms, ${captureOutcome})`);
 
-    // 6. Show success state
-    this._showQueued();
-
     // 8. Trigger success callback
     if (this.onSuccess) {
       setTimeout(() => this.onSuccess(), 1000); // Small delay to show success UI
@@ -1234,10 +1237,11 @@ class CommentCard {
       wasQueued: true
     });
 
-    // 8. Close card after brief confirmation display
-    setTimeout(() => {
-      this.close(true);
-    }, 1500);
+    // 6. Queued bubble (card is hidden; kept so the escaped text render stays covered)
+    this._showQueued();
+
+    // 8. Close now: the real pin is already created by queue:added
+    this.close(true);
 
     // 9. Trigger queue processing (async, non-blocking)
     setTimeout(() => {
