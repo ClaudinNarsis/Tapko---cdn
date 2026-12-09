@@ -453,11 +453,86 @@ function dataURLToBlob(dataURL) {
 }
 
 /**
+ * Credentials mode for a snapshot asset fetch. Same-origin assets can sit
+ * behind the page's own auth (session cookie, staging basic auth), and with
+ * 'omit' they 401, stay un-inlined, and render broken. Only the page's own
+ * origin gets credentials; every cross-origin asset stays 'omit'.
+ */
+function _credentialsFor(url) {
+  try {
+    return new URL(url, location.href).origin === location.origin ? 'same-origin' : 'omit';
+  } catch {
+    return 'omit';
+  }
+}
+
+// Time budgets so a heavy page can never hold the user hostage during capture.
+const RENDER_TIMEOUT_MS = 12000;   // renderer POST (URL and html modes)
+const INLINE_BUDGET_MS = 5000;     // total DOM asset-inlining time
+const INLINE_CONCURRENCY = 8;      // parallel asset fetches while inlining
+
+let _inlineSignal = null;          // set only while a DOM capture is inlining
+let _inlineActive = 0;
+const _inlineWaiters = [];
+
+function _startInlineBudget() {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => {
+    console.warn(`[Tapko] DOM inlining budget (${INLINE_BUDGET_MS}ms) hit, continuing with partial inlining`);
+    ctrl.abort();
+  }, INLINE_BUDGET_MS);
+  _inlineSignal = ctrl.signal;
+  return () => { clearTimeout(timer); _inlineSignal = null; };
+}
+
+/** fetch() for snapshot assets: concurrency-capped, aborted when the inline budget expires. */
+async function _assetFetch(url) {
+  if (_inlineActive >= INLINE_CONCURRENCY) await new Promise(r => _inlineWaiters.push(r));
+  _inlineActive++;
+  try {
+    const opts = { mode: 'cors', credentials: _credentialsFor(url) };
+    if (_inlineSignal) opts.signal = _inlineSignal;
+    return await fetch(url, opts);
+  } finally {
+    _inlineActive--;
+    _inlineWaiters.shift()?.();
+  }
+}
+
+/**
+ * POST a render request with a hard timeout. Rejects with name 'TimeoutError'
+ * on timeout, or the caller signal's reason (AbortError) when cancelled.
+ */
+async function _postRender(body, signal) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(
+    () => ctrl.abort(new DOMException(`Renderer timed out after ${RENDER_TIMEOUT_MS}ms`, 'TimeoutError')),
+    RENDER_TIMEOUT_MS
+  );
+  const onAbort = () => ctrl.abort(signal.reason);
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
+  try {
+    return await fetch(CONFIG.API.rendererUrl + '/render', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: ctrl.signal
+    });
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/**
  * Fetch a URL and return a base64 data-URI, or null on failure / size limit.
  */
 async function _fetchAsDataURI(url, maxBytes = 512 * 1024) {
   try {
-    const res = await fetch(url, { mode: 'cors', credentials: 'omit' });
+    const res = await _assetFetch(url);
     if (!res.ok) return null;
     const blob = await res.blob();
     if (blob.size > maxBytes) return null;
@@ -494,9 +569,10 @@ async function _resolveCSSImports(css, baseUrl, depth = 0) {
       const href = m[1] || m[2];
       try {
         const absolute = new URL(href, baseUrl).href;
-        const res = await fetch(absolute, { mode: 'cors', credentials: 'omit' });
+        const res = await _assetFetch(absolute);
         if (!res.ok) return { original, replacement: original };
-        const importedCss = await _resolveCSSImports(await res.text(), absolute, depth + 1);
+        // url()s in the imported sheet are relative to IT, not to the importer.
+        const importedCss = _absolutizeCSSUrls(await _resolveCSSImports(await res.text(), absolute, depth + 1), absolute);
         return { original, replacement: importedCss };
       } catch {
         return { original, replacement: original };
@@ -512,27 +588,72 @@ async function _resolveCSSImports(css, baseUrl, depth = 0) {
   return result;
 }
 
+const FONT_URL = /\.(woff2?|ttf|eot|otf)(\?.*)?$/i;
+const FONT_MAX_BYTES = 400 * 1024;          // per font file
+const FONT_BUDGET_BYTES = 2 * 1024 * 1024;  // all inlined fonts of one capture
+
+/** Absolute URL for a CSS url() value, or null for data:/unparseable ones. */
+function _absoluteCSSUrl(href, baseUrl) {
+  if (!href || href.startsWith('data:') || href.startsWith('#')) return null;
+  try { return new URL(href, baseUrl).href; } catch { return null; }
+}
+
+/** Rewrite every relative url() in a CSS string to an absolute one (no fetching). */
+function _absolutizeCSSUrls(css, baseUrl) {
+  return css.replace(/url\(\s*["']?([^"')]+)["']?\s*\)/g, (all, href) => {
+    const abs = _absoluteCSSUrl(href.trim(), baseUrl);
+    return abs ? `url("${abs}")` : all;
+  });
+}
+
+/**
+ * Font files this page actually fetched (resource timing), so only the faces
+ * in use are inlined, not every unicode-range subset a font CSS declares.
+ */
+function _loadedFontUrls() {
+  try {
+    return new Set(performance.getEntriesByType('resource')
+      .filter(e => FONT_URL.test(e.name) || /^https:\/\/fonts\.gstatic\.com\//.test(e.name))
+      .map(e => e.name));
+  } catch { return new Set(); }
+}
+
 /**
  * Inline all url() references inside a CSS string. Returns the modified CSS.
- * Skips web font resources — they add 200–400 KB each with no meaningful
- * impact on the renderer output (the renderer fetches them live instead; see
- * renderController.js _waitAndFreeze, which explicitly waits on
- * document.fonts.ready for this reason).
+ * Every url() that is not inlined is made absolute: the renderer opens the
+ * snapshot with <base href> = the page URL, so a url() relative to an external
+ * stylesheet (../media/font.woff2) would resolve against the wrong path.
+ *
+ * Fonts: the renderer's origin (tapko-render.invalid) is cross-origin to the
+ * site, and a font served without CORS headers for it is blocked, so the
+ * render falls back to a system font (lusion.co, #127). With a `fonts`
+ * context ({ loaded: Set, bytesLeft }), fonts the page loaded are inlined
+ * from the visitor's browser (same origin, warm cache) up to a byte budget.
  */
-async function _inlineCSSUrls(css, baseUrl) {
+async function _inlineCSSUrls(css, baseUrl, fonts = null) {
   css = await _resolveCSSImports(css, baseUrl);
   const urlPattern = /url\(\s*["']?([^"')]+)["']?\s*\)/g;
   const matches = [...css.matchAll(urlPattern)];
   const replacements = await Promise.allSettled(
     matches.map(async m => {
       const original = m[0];
-      const href = m[1];
-      if (href.startsWith('data:')) return { original, replacement: original };
-      // Skip web fonts — no layout value in a headless renderer
-      if (/\.(woff2?|ttf|eot|otf)(\?.*)?$/i.test(href)) return { original, replacement: original };
-      const absolute = new URL(href, baseUrl).href;
+      const absolute = _absoluteCSSUrl(m[1].trim(), baseUrl);
+      if (!absolute) return { original, replacement: original };
+      const keep = { original, replacement: `url("${absolute}")` };
+      if (FONT_URL.test(absolute) || (fonts && fonts.loaded.has(absolute))) {
+        if (!fonts || !fonts.loaded.has(absolute) || fonts.bytesLeft <= 0) return keep;
+        const dataURI = await _fetchAsDataURI(absolute, Math.min(FONT_MAX_BYTES, fonts.bytesLeft));
+        if (!dataURI) return keep;
+        const b64 = dataURI.slice(dataURI.indexOf(',') + 1);
+        const bytes = Math.floor(b64.length * 3 / 4) - (b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0);
+        if (bytes > fonts.bytesLeft) return keep;
+        fonts.bytesLeft -= bytes;
+        const ext = (absolute.match(FONT_URL) || [])[1];
+        const mime = ext ? `font/${ext.toLowerCase()}` : 'font/woff2';
+        return { original, replacement: `url("${dataURI.replace(/^data:[^;,]*/, `data:${mime}`)}")` };
+      }
       const dataURI = await _fetchAsDataURI(absolute);
-      return { original, replacement: dataURI ? `url("${dataURI}")` : original };
+      return dataURI ? { original, replacement: `url("${dataURI}")` } : keep;
     })
   );
   let result = css;
@@ -542,6 +663,19 @@ async function _inlineCSSUrls(css, baseUrl) {
     }
   }
   return result;
+}
+
+/**
+ * <style> blocks: resolve @import, then inline the fonts of each @font-face
+ * rule (next/font and similar inject @font-face into <style> with page-relative
+ * URLs). Other url()s stay as they are; the renderer fetches them via <base>.
+ */
+async function _inlineFontFaces(css, baseUrl, fonts) {
+  css = await _resolveCSSImports(css, baseUrl);
+  const blocks = [...new Set(css.match(/@font-face\s*\{[^}]*\}/g) || [])];
+  const done = await Promise.all(blocks.map(b => _inlineCSSUrls(b, baseUrl, fonts).catch(() => b)));
+  blocks.forEach((b, i) => { if (done[i] !== b) css = css.split(b).join(done[i]); });
+  return css;
 }
 
 // ---------------------------------------------------------------------------
@@ -561,11 +695,24 @@ const PAYLOAD_LIMIT_BYTES = 5.5 * 1024 * 1024;
 // DOM reduction helpers — all operate on the *cloned* node, never the live page
 // ---------------------------------------------------------------------------
 
-/** Strip all data-* attributes (zero visual impact, highest byte-reduction ROI). */
+/**
+ * Strip data-* attributes that no stylesheet selects on. Not all of them:
+ * Vue scoped styles are `.door[data-v-f0db7165]{height:var(--height)}`, and
+ * Radix/Tailwind state styles are `[data-state=open]`; with the attributes
+ * gone those rules stop matching and sections collapse (santalarch.com: page
+ * 15 000 px shorter, so every pinned section landed elsewhere).
+ * data-tapko-* are our own snapshot stamps that later levels read.
+ */
 function _stripDataAttributes(rootEl) {
+  // A stylesheet left as <link> (too big to inline) can select on any of them.
+  if (rootEl.querySelector('link[rel="stylesheet"]')) return;
+  const used = new Set();
+  rootEl.querySelectorAll('style').forEach(st => {
+    for (const m of (st.textContent || '').matchAll(/\[\s*(data-[\w-]+)/g)) used.add(m[1]);
+  });
   rootEl.querySelectorAll('*').forEach(el => {
     [...el.attributes]
-      .filter(a => a.name.startsWith('data-'))
+      .filter(a => a.name.startsWith('data-') && !a.name.startsWith('data-tapko-') && !used.has(a.name))
       .forEach(a => el.removeAttribute(a.name));
   });
 }
@@ -576,10 +723,14 @@ function _stripDataAttributes(rootEl) {
  * getComputedStyle() returns empty values on detached nodes.
  */
 function _stripHiddenElements(rootEl) {
-  rootEl.querySelectorAll('[aria-hidden="true"], [hidden]').forEach(el => el.remove());
+  // Not [aria-hidden]: that is an accessibility hint, not visibility. Sites mark
+  // their decorative hero canvases/backgrounds with it (jjettas.com's WebGL
+  // hero, grail-app.com's backdrop), and removing them blanked the capture.
+  rootEl.querySelectorAll('[hidden]').forEach(el => el.remove());
   rootEl.querySelectorAll('[style]').forEach(el => {
     const s = el.getAttribute('style') || '';
-    if (/display\s*:\s*none/i.test(s) || /visibility\s*:\s*hidden/i.test(s)) {
+    // (?<![\w-]): `backface-visibility: hidden` is not `visibility: hidden` (jjettas.com's hero wrapper).
+    if (/(?<![\w-])display\s*:\s*none/i.test(s) || /(?<![\w-])visibility\s*:\s*hidden/i.test(s)) {
       el.remove();
     }
   });
@@ -629,10 +780,60 @@ function _stripBelowViewport(rootEl, scrollY, viewportHeight, buffer = 2) {
  * Re-serialise the (mutated) clone and return the minified HTML string.
  * Extracted so the reduction loop can re-measure after each pass.
  */
+// No whitespace minification: whitespace between tags is layout. SplitText /
+// GSAP markup is `<div class="word">a</div> <div class="word">b</div>`, and
+// collapsing `>\s+<` to `><` glued every word together, so paragraphs
+// rendered one word per line and pushed flex-centred headings out of place
+// (bos.studiofreight.dev). Inline links/spans separated by a space broke the
+// same way.
+// The doctype is not part of documentElement, and without it the renderer
+// lays the snapshot out in quirks mode (body height, line boxes around
+// images, table font inheritance all differ).
 function _serialiseClone(clone) {
-  const serializer = new XMLSerializer();
-  let html = serializer.serializeToString(clone);
-  return html.replace(/>\s+</g, '><').trim();
+  const doctype = document.doctype ? `<!DOCTYPE ${document.doctype.name}>` : '';
+  // XMLSerializer escapes text nodes, but <style> is raw text for the HTML
+  // parser the renderer uses: `.a > .b` would arrive as `.a &gt; .b`, silently
+  // killing every child-combinator rule (resn.co.nz: `.background > div` sizes
+  // the WebGL wrapper, which collapsed to 0x0 and clipped the canvas away).
+  return doctype + new XMLSerializer().serializeToString(clone).replace(
+    /(<style\b[^>]*>)([\s\S]*?)(<\/style>)/g,
+    (_, open, css, close) => open + css.replace(/&gt;/g, '>').replace(/&lt;/g, '<').replace(/&amp;/g, '&') + close
+  );
+}
+
+// Elements whose start tag makes the HTML parser close an open <p>.
+const P_CLOSERS = 'address,article,aside,blockquote,details,dialog,div,dl,fieldset,figcaption,figure,footer,form,h1,h2,h3,h4,h5,h6,header,hgroup,hr,main,menu,nav,ol,p,pre,section,table,ul';
+const P_BOX_PROPS = ['display', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
+  'font-family', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing',
+  'color', 'text-align', 'text-transform'];
+
+/**
+ * A DOM built by script can hold a block inside a <p> (GSAP SplitText wraps
+ * every word of a paragraph in <div class="word">), which no HTML parse can
+ * produce: the renderer's parser closes the <p> at the first <div>, so each
+ * word becomes its own block or flex item and the paragraph renders one word
+ * per line (bos.studiofreight.dev). Such a <p> becomes a <div> carrying the
+ * <p>'s live box and type styles, since `p { ... }` rules no longer match it.
+ * Must run before anything is removed from the clone so clone and live <p>
+ * lists pair up by index.
+ * ponytail: <p> only. Other parse-hostile nesting (a in a, div in tr) would
+ * need the renderer to load the snapshot as XHTML instead.
+ */
+function _fixParagraphNesting(clone) {
+  const liveParagraphs = document.querySelectorAll('p');
+  clone.querySelectorAll('p').forEach((p, i) => {
+    if (!p.querySelector(P_CLOSERS)) return;
+    const div = document.createElement('div');
+    for (const attr of p.attributes) div.setAttribute(attr.name, attr.value);
+    const live = liveParagraphs[i];
+    if (live) {
+      const cs = getComputedStyle(live);
+      const computed = P_BOX_PROPS.map(k => `${k}:${cs.getPropertyValue(k)}`).join(';');
+      div.setAttribute('style', `${computed};${p.getAttribute('style') || ''}`);
+    }
+    div.append(...p.childNodes);
+    p.replaceWith(div);
+  });
 }
 
 /**
@@ -642,12 +843,17 @@ function _serialiseClone(clone) {
  * Level 1 — zero visual impact:
  *   data-* attributes, aria-hidden/hidden/inline-display:none elements,
  *   elements > 3 viewport heights below the fold
- * Level 2 — minor impact (fonts / large framework CSS):
- *   Tighten below-viewport buffer to 2×, strip <style> blocks > 100 KB
- * Level 3 — moderate impact (unstyled render):
- *   Tighten below-viewport buffer to 1×, remove all <style> blocks
- * Level 4 — significant impact (no inlined images):
- *   Remove all inlined <img src="data:…"> to drop base64 image weight
+ * Level 2 — no visible change in the viewport:
+ *   inlined images that are not on screen (their layout box stays, the
+ *   renderer clip never shows them), below-viewport buffer 2×
+ * Level 3 — minor impact:
+ *   every inlined image except canvas snapshots, <style> blocks > 100 KB,
+ *   below-viewport buffer 1×
+ * Level 4 — significant impact (unstyled render):
+ *   all <style> blocks, below-viewport buffer 0
+ * Images go before stylesheets: dropping the site's CSS was the first thing
+ * that happened to every page over the limit (sweet-tape.com: 16 MB of
+ * inlined images, rendered as unstyled HTML).
  *
  * @param {Element} clone         - The mutable document clone
  * @param {number}  scrollY       - Vertical scroll position at capture time
@@ -663,29 +869,205 @@ function _reducePayload(clone, scrollY, viewportHeight, level) {
   }
   if (level >= 2) {
     _stripBelowViewport(clone, scrollY, viewportHeight, 1);
-    _stripLargeStyleBlocks(clone, 100 * 1024);
+    clone.querySelectorAll('img[src^="data:"]:not([data-tapko-inview])').forEach(img => img.removeAttribute('src'));
   }
   if (level >= 3) {
-    _stripBelowViewport(clone, scrollY, viewportHeight, 0);
-    clone.querySelectorAll('style').forEach(el => el.remove());
+    clone.querySelectorAll('img[src^="data:"]:not([data-tapko-canvas])').forEach(img => img.removeAttribute('src'));
+    _stripLargeStyleBlocks(clone, 100 * 1024);
   }
   if (level >= 4) {
-    clone.querySelectorAll('img[src^="data:"]').forEach(img => img.removeAttribute('src'));
+    _stripBelowViewport(clone, scrollY, viewportHeight, 0);
+    clone.querySelectorAll('style').forEach(el => el.remove());
   }
   return _serialiseClone(clone);
 }
 
-/**
- * Capture screenshot by serializing the DOM, inlining assets, and sending
- * the HTML to the configured server-side renderer.
- *
- * Returns { dataURL, metadata } matching the shape of captureViewportScreenshot.
- * @param {Object} options - Options forwarded from captureScreenshot
- * @param {Object} [options.widgetOverlay] - Pin and card overlay data
- */
-async function captureDOMScreenshot(options = {}) {
-  const timingStart = performance.now();
+const CANVAS_SNAPSHOT_MAX_BYTES = 500 * 1024;
 
+/**
+ * True when every pixel of the canvas reads back fully transparent. A WebGL
+ * canvas without preserveDrawingBuffer reads like that once its frame has
+ * been presented, and JPEG-encoding it gives an opaque black box that hides
+ * the page behind it (sweet-tape.com's hero). Skipped snapshots leave the
+ * transparent <canvas>, which is closer to what the user saw than black.
+ */
+function _canvasReadsTransparent(live) {
+  try {
+    const probe = document.createElement('canvas');
+    probe.width = 16; probe.height = 9;
+    const ctx = probe.getContext('2d');
+    ctx.drawImage(live, 0, 0, 16, 9);
+    const d = ctx.getImageData(0, 0, 16, 9).data;
+    for (let i = 3; i < d.length; i += 4) if (d[i] !== 0) return false;
+    return true;
+  } catch { return false; }
+}
+
+/**
+ * JPEG data URI of a live canvas, or null (tainted / still too big). A
+ * full-viewport canvas at DPR 2 (a WebGL scene behind the whole page) is
+ * usually over the cap at its backing-store size, which used to leave a
+ * blank <canvas> in the clone; retry it at CSS-pixel size, where the
+ * renderer's DPR upscale costs a little sharpness instead of the scene.
+ */
+function _canvasToDataURI(live) {
+  // A canvas with transparent areas (sweet-tape's hero: just the tape on a
+  // transparent buffer, the green page is DOM behind it) must keep its alpha:
+  // JPEG turns transparent into an opaque black box over the page. WebP keeps
+  // alpha at JPEG-like size (browsers that cannot encode it return PNG, which
+  // then steps down below).
+  const type = _canvasHasAlpha(live) ? 'image/webp' : 'image/jpeg';
+  const full = live.toDataURL(type, 0.7);
+  if (full.length <= CANVAS_SNAPSHOT_MAX_BYTES) return full;
+  const rect = live.getBoundingClientRect();
+  const css = Math.min(1, rect.width / live.width || 1, rect.height / live.height || 1);
+  // Grainy video-frame canvases (zrk.technology) stay over the cap at CSS
+  // size and quality 0.6, and used to be dropped to a blank <canvas>; keep
+  // stepping down, a soft scene beats an empty one.
+  for (const [k, q] of [[1, 0.6], [0.75, 0.5], [0.5, 0.5], [0.35, 0.4]]) {
+    const small = document.createElement('canvas');
+    small.width = Math.max(1, Math.round(live.width * css * k));
+    small.height = Math.max(1, Math.round(live.height * css * k));
+    small.getContext('2d').drawImage(live, 0, 0, small.width, small.height);
+    const reduced = small.toDataURL(type, q);
+    small.width = small.height = 0;
+    if (reduced.length <= CANVAS_SNAPSHOT_MAX_BYTES) return reduced;
+  }
+  return null;
+}
+
+/**
+ * JPEG data URI of the frame a live <video> is showing, or null (no decoded
+ * frame yet, off screen, cross-origin taint, or over the snapshot cap). Drawn
+ * at the element's CSS box times the page DPR, never above the video's own size.
+ */
+function _videoFrameToDataURI(live, viewportWidth, viewportHeight) {
+  if (!live || live.readyState < 2 || !live.videoWidth || !live.videoHeight) return null; // < HAVE_CURRENT_DATA
+  const r = live.getBoundingClientRect();
+  if (!(r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < viewportHeight && r.right > 0 && r.left < viewportWidth)) return null;
+  const dpr = window.devicePixelRatio || 1;
+  const k = Math.min(1, (r.width * dpr) / live.videoWidth, (r.height * dpr) / live.videoHeight);
+  const c = document.createElement('canvas');
+  try {
+    for (const [scale, q] of [[1, 0.7], [0.6, 0.6], [0.4, 0.5]]) {
+      c.width = Math.max(1, Math.round(live.videoWidth * k * scale));
+      c.height = Math.max(1, Math.round(live.videoHeight * k * scale));
+      const ctx = c.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(live, 0, 0, c.width, c.height);
+      const uri = c.toDataURL('image/jpeg', q); // throws on a cross-origin (tainted) video
+      if (uri.length <= CANVAS_SNAPSHOT_MAX_BYTES) return uri;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    c.width = c.height = 0;
+  }
+}
+
+/** True when any sampled pixel of the canvas is not fully opaque. */
+function _canvasHasAlpha(live) {
+  try {
+    const probe = document.createElement('canvas');
+    probe.width = 64; probe.height = 36;
+    const ctx = probe.getContext('2d');
+    ctx.drawImage(live, 0, 0, 64, 36);
+    const d = ctx.getImageData(0, 0, 64, 36).data;
+    for (let i = 3; i < d.length; i += 4) if (d[i] < 255) return true;
+  } catch { /* tainted: toDataURL will throw too */ }
+  return false;
+}
+
+/**
+ * Resolve on the next animation frame, or after `ms` if rAF is throttled
+ * (background tab, hidden iframe) so a capture never hangs on it.
+ */
+function _nextFrame(ms = 100) {
+  return new Promise(resolve => {
+    const timer = setTimeout(resolve, ms);
+    requestAnimationFrame(() => { clearTimeout(timer); resolve(); });
+  });
+}
+
+/**
+ * Stamp every currently-stuck position:sticky element with its displacement
+ * (dx,dy) from its unstuck position. Measured by briefly making the element
+ * position:relative;top:0;left:0 and restoring its inline style, all inside
+ * the synchronous snapshot.
+ */
+function _stampStickyOffsets() {
+  document.querySelectorAll('body *').forEach(el => {
+    if (getComputedStyle(el).position !== 'sticky') return;
+    const now = el.getBoundingClientRect();
+    const saved = el.getAttribute('style');
+    el.style.setProperty('position', 'relative', 'important');
+    el.style.setProperty('top', '0px', 'important');
+    el.style.setProperty('left', '0px', 'important');
+    const home = el.getBoundingClientRect();
+    if (saved === null) el.removeAttribute('style'); else el.setAttribute('style', saved);
+    const dx = Math.round(now.left - home.left), dy = Math.round(now.top - home.top);
+    if (dx || dy) el.setAttribute('data-tapko-sticky', `${dx},${dy}`);
+  });
+}
+
+/**
+ * Take the live-DOM part of a DOM capture: everything that reads layout,
+ * scroll, canvas pixels or iframe documents. It runs synchronously inside one
+ * animation frame so the result is the page as it was at that moment, and so
+ * WebGL canvases without preserveDrawingBuffer are read in the same frame
+ * their render loop drew them (our rAF callback runs after the page's,
+ * which was registered a frame earlier). Everything after this works on the
+ * detached clone only.
+ */
+async function _snapshotDOM(maxWaitMs = 300) {
+  return new Promise(resolve => {
+    const t0 = Date.now(); let done = false;
+    const frames = new Map(); // live canvas -> JPEG data URI read in a frame where it was drawn
+    const finish = () => { if (done) return; done = true; clearTimeout(timer); resolve(_snapshotDOMSync(frames)); };
+    // rAF throttled (background tab): snapshot anyway.
+    const timer = setTimeout(finish, maxWaitMs + 300);
+    // A WebGL canvas without preserveDrawingBuffer only reads back inside the
+    // frame its own render callback ran in (grail-app.com: ~40% of frames, 0%
+    // outside rAF; sweet-tape.com: every frame). Poll frame by frame and keep
+    // the first non-transparent read of each big on-screen canvas. Canvases
+    // that never read (empty overlays) just run the wait out.
+    // On-demand renderers (react-three-fiber frameloop="demand", r3f-scroll-rig
+    // on 14islands.com) draw nothing while the page is idle, so the buffer
+    // reads empty on every frame. They redraw on a window scroll event: send
+    // one (scrollY is unchanged, so scroll handlers are no-ops) before our
+    // next rAF, so the page's redraw is queued ahead of our read.
+    let nudged = false;
+    // The user scrolling during the wait (right after Submit) would move the
+    // page under the snapshot: stop waiting for canvas frames and take it now,
+    // so at most one frame of scroll leaks in (#125).
+    const sx = window.scrollX, sy = window.scrollY;
+    const scrolled = () => window.scrollX !== sx || window.scrollY !== sy;
+    const tick = () => {
+      if (done) return;
+      if (scrolled() || _collectCanvasFrames(frames) || Date.now() - t0 > maxWaitMs) return finish();
+      if (!nudged) { nudged = true; window.dispatchEvent(new Event('scroll')); }
+      requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+  });
+}
+
+/** Cache a readable frame of each on-screen canvas covering >=10% of the viewport. True when all are cached. */
+function _collectCanvasFrames(frames, minFraction = 0.1) {
+  const vw = window.innerWidth, vh = window.innerHeight; let all = true;
+  for (const c of document.querySelectorAll('canvas')) {
+    if (frames.has(c)) continue;
+    const r = c.getBoundingClientRect();
+    const w = Math.min(r.right, vw) - Math.max(r.left, 0), h = Math.min(r.bottom, vh) - Math.max(r.top, 0);
+    if (!(w > 0 && h > 0 && c.width && c.height && (w * h) / (vw * vh) >= minFraction)) continue;
+    if (_canvasReadsTransparent(c)) { all = false; continue; }
+    try { const uri = _canvasToDataURI(c); if (uri) frames.set(c, uri); } catch { /* tainted */ }
+  }
+  return all;
+}
+
+function _snapshotDOMSync(glFrames) {
   // 1. Capture scroll position before any DOM mutations
   const scrollX = window.scrollX || window.pageXOffset;
   const scrollY = window.scrollY || window.pageYOffset;
@@ -699,7 +1081,8 @@ async function captureDOMScreenshot(options = {}) {
   //     so the renderer sees the same layout state the user sees.
   const liveRootStyle = getComputedStyle(document.documentElement);
   const frozenCustomProps = [];
-  for (const prop of liveRootStyle) {
+  for (let i = 0; i < liveRootStyle.length; i++) {
+    const prop = liveRootStyle[i];
     if (prop.startsWith('--')) {
       const val = liveRootStyle.getPropertyValue(prop).trim();
       if (val) frozenCustomProps.push(`${prop}:${val}`);
@@ -713,12 +1096,104 @@ async function captureDOMScreenshot(options = {}) {
     const rect = el.getBoundingClientRect();
     el.setAttribute('data-tapko-rect-top', (rect.top + scrollY).toFixed(0));
   });
+  // position:sticky offsets. The renderer lays the snapshot out with nothing
+  // scrolling (the body is shifted by margin-top instead), so a stuck element
+  // would jump back to its natural spot, often a whole section away from where
+  // the user saw it (santalarch.com, jjettas.com pinned panes). Measure how far
+  // each one is displaced from its unstuck position and bake that in.
+  _stampStickyOffsets();
+  // Images on screen: reduction level 2 drops only the other inlined images.
+  document.querySelectorAll('img').forEach(el => {
+    const r = el.getBoundingClientRect();
+    if (r.bottom > 0 && r.top < viewportHeight && r.right > 0 && r.left < viewportWidth) el.setAttribute('data-tapko-inview', '1');
+  });
 
   // 3. Deep clone the full document, then immediately clean up the live DOM
   const clone = document.documentElement.cloneNode(true);
-  document.querySelectorAll('[data-tapko-rect-top]').forEach(el =>
-    el.removeAttribute('data-tapko-rect-top')
-  );
+  document.querySelectorAll('[data-tapko-rect-top],[data-tapko-inview],[data-tapko-sticky]').forEach(el => {
+    el.removeAttribute('data-tapko-rect-top');
+    el.removeAttribute('data-tapko-inview');
+    el.removeAttribute('data-tapko-sticky');
+  });
+  clone.querySelectorAll('[data-tapko-sticky]').forEach(el => {
+    const [dx, dy] = el.getAttribute('data-tapko-sticky').split(',');
+    el.style.setProperty('position', 'relative', 'important');
+    el.style.setProperty('top', `${dy}px`, 'important');
+    el.style.setProperty('left', `${dx}px`, 'important');
+    el.removeAttribute('data-tapko-sticky');
+  });
+  _fixParagraphNesting(clone);
+
+  // 3b. (before anything is removed from the clone, so clone and live
+  //     canvases/iframes still pair up by index) Replace <canvas> with <img> snapshots — use JPEG and skip if > 500 KB.
+  //     Every attribute (class, id, style, width, height) is carried over:
+  //     the canvas's CSS box comes from them, and a bare <img> with only the
+  //     backing-store size laid out at e.g. 2880x352 instead of 1440x176 on
+  //     DPR 2 and lost its absolute positioning.
+  const canvasEls = [...clone.querySelectorAll('canvas')];
+  const liveCanvases = [...document.querySelectorAll('canvas')];
+  canvasEls.forEach((cloneCanvas, i) => {
+    const live = liveCanvases[i];
+    if (!live || !live.width || !live.height) return;
+    try {
+      const dataURI = (glFrames && glFrames.get(live)) || (_canvasReadsTransparent(live) ? null : _canvasToDataURI(live));
+      if (!dataURI) return;
+      const img = document.createElement('img');
+      for (const attr of cloneCanvas.attributes) img.setAttribute(attr.name, attr.value);
+      img.setAttribute('width', live.width);
+      img.setAttribute('height', live.height);
+      img.setAttribute('data-tapko-canvas', '1'); // survives reduction level 3
+      const r = live.getBoundingClientRect();
+      if (r.bottom > 0 && r.top < viewportHeight && r.right > 0 && r.left < viewportWidth) img.setAttribute('data-tapko-inview', '1');
+      img.src = dataURI;
+      cloneCanvas.replaceWith(img);
+    } catch { /* tainted canvas — leave as-is */ }
+  });
+
+  // 3c. (same index pairing as canvases) A playing <video> is not part of the
+  //     clone's state: the renderer would reload it from its src, usually
+  //     showing nothing or the CSS background behind it (cuberto.com's hero,
+  //     #129). Bake the frame the user saw in as the poster and stop the clone
+  //     from loading the video, so the poster is what gets painted.
+  const videoEls = [...clone.querySelectorAll('video')];
+  const liveVideos = [...document.querySelectorAll('video')];
+  videoEls.forEach((cloneVideo, i) => {
+    const frame = _videoFrameToDataURI(liveVideos[i], viewportWidth, viewportHeight);
+    if (!frame) return;
+    cloneVideo.setAttribute('poster', frame);
+    cloneVideo.removeAttribute('src');
+    cloneVideo.removeAttribute('autoplay');
+    cloneVideo.setAttribute('preload', 'none');
+    cloneVideo.querySelectorAll('source').forEach(el => el.remove());
+  });
+
+  // 4j. Inline same-origin <iframe> content. cloneNode(true) only copies the
+  // <iframe src="..."> tag itself — the live contentDocument (where the real
+  // rendered content lives for iframe-embedded apps/previews) is never part
+  // of the clone. Without this, the renderer paints an empty iframe shell —
+  // a blank rectangle where the embedded content should be. Cross-origin
+  // iframes can't be introspected (browser same-origin policy blocks
+  // contentDocument access), so those are left as-is; there's no way to
+  // capture their content from here.
+  const iframeEls = [...clone.querySelectorAll('iframe')];
+  const liveIframes = [...document.querySelectorAll('iframe')];
+  iframeEls.forEach((cloneIframe, i) => {
+    const live = liveIframes[i];
+    if (!live) return;
+    try {
+      const doc = live.contentDocument;
+      if (!doc || !doc.body) return; // cross-origin or not yet loaded
+      const inner = doc.documentElement.cloneNode(true);
+      inner.querySelectorAll('script, noscript').forEach(el => el.remove());
+      const wrapper = document.createElement('div');
+      wrapper.setAttribute('data-tapko-iframe-inline', 'true');
+      const rect = live.getBoundingClientRect();
+      wrapper.style.cssText = `width:${rect.width}px;height:${rect.height}px;overflow:hidden;`;
+      wrapper.appendChild(inner);
+      cloneIframe.replaceWith(wrapper);
+    } catch { /* cross-origin iframe — leave as-is */ }
+  });
+
 
   // 4a. Remove the Tapko widget itself
   clone.querySelector('#tapko-widget-shadow-host')?.remove();
@@ -766,15 +1241,50 @@ async function captureDOMScreenshot(options = {}) {
     bodyClone.style.marginLeft = `-${scrollX}px`;
   }
 
-  // 4f. Inline <img> srcs as base64 (existing 512 KB per-asset cap applies)
-  const imgEls = [...clone.querySelectorAll('img[src]')];
-  await Promise.allSettled(imgEls.map(async img => {
-    const src = img.getAttribute('src');
-    if (!src || src.startsWith('data:')) return;
-    const absolute = new URL(src, location.href).href;
-    const dataURI = await _fetchAsDataURI(absolute);
-    if (dataURI) img.setAttribute('src', dataURI);
-  }));
+  return { clone, scrollX, scrollY, viewportWidth, viewportHeight, devicePixelRatio: window.devicePixelRatio || 1 };
+}
+
+/**
+ * The same big data URI repeated across <style> rules (jjettas.com: one
+ * 434 KB texture used by four rules, 4.9 MB in total) becomes one custom
+ * property on :root that every rule references with var().
+ */
+function _dedupeStyleDataURIs(clone, minBytes = 20 * 1024) {
+  const re = /url\(\s*(["']?)(data:[^"')]+)\1\s*\)/g;
+  const styles = [...clone.querySelectorAll('style')];
+  const counts = new Map();
+  styles.forEach(st => { for (const m of st.textContent.matchAll(re)) if (m[2].length >= minBytes && !m[2].startsWith('data:font/')) counts.set(m[2], (counts.get(m[2]) || 0) + 1); });
+  const dups = [...counts].filter(([, n]) => n > 1).map(([uri]) => uri);
+  if (!dups.length) return;
+  const names = new Map(dups.map((uri, i) => [uri, `--tapko-d${i}`]));
+  styles.forEach(st => {
+    st.textContent = st.textContent.replace(re, (all, q, uri) => (names.has(uri) ? `var(${names.get(uri)})` : all));
+  });
+  const holder = document.createElement('style');
+  holder.textContent = `:root{${dups.map(uri => `${names.get(uri)}:url("${uri}")`).join(';')}}`;
+  clone.querySelector('head')?.prepend(holder);
+}
+
+/**
+ * Capture screenshot by serializing the DOM, inlining assets, and sending
+ * the HTML to the configured server-side renderer.
+ *
+ * Returns { dataURL, metadata } matching the shape of captureViewportScreenshot.
+ * @param {Object} options - Options forwarded from captureScreenshot
+ * @param {Object} [options.widgetOverlay] - Pin and card overlay data
+ * @param {Promise<Object>} [options.snapshot] - A _snapshotDOM() taken earlier
+ *   (at click time); without it the live DOM is snapshotted now.
+ */
+async function captureDOMScreenshot(options = {}) {
+  const timingStart = performance.now();
+  const { clone, scrollX, scrollY, viewportWidth, viewportHeight, devicePixelRatio } =
+    await (options.snapshot || _snapshotDOM());
+  const timingSnapshot = performance.now();
+
+  // CSS first, with its own budget: images and fonts used to share one 5 s budget and
+  // starved the stylesheets, so the renderer got unstyled HTML (#121).
+  let endInlineBudget = _startInlineBudget();
+  const fonts = { loaded: _loadedFontUrls(), bytesLeft: FONT_BUDGET_BYTES };
 
   // 4g. Inline <link rel="stylesheet"> — skip files > 200 KB to avoid bloat
   //     from CSS frameworks; strip comments from those we do inline.
@@ -784,12 +1294,12 @@ async function captureDOMScreenshot(options = {}) {
     if (!href) return;
     try {
       const absolute = new URL(href, location.href).href;
-      const res = await fetch(absolute, { mode: 'cors', credentials: 'omit' });
+      const res = await _assetFetch(absolute);
       if (!res.ok) return;
       let css = await res.text();
       if (_measureBytes(css) > 200 * 1024) return; // leave <link> tag, skip inlining
       css = css.replace(/\/\*[\s\S]*?\*\//g, ''); // strip CSS comments
-      css = await _inlineCSSUrls(css, absolute);
+      css = await _inlineCSSUrls(css, absolute, fonts);
       const style = document.createElement('style');
       style.textContent = css;
       link.replaceWith(style);
@@ -804,8 +1314,23 @@ async function captureDOMScreenshot(options = {}) {
   const styleEls = [...clone.querySelectorAll('style')];
   await Promise.allSettled(styleEls.map(async style => {
     const css = style.textContent;
-    if (!css || !css.includes('@import')) return;
-    style.textContent = await _resolveCSSImports(css, location.href);
+    if (!css || !/@import|@font-face/.test(css)) return;
+    style.textContent = css.includes('@font-face')
+      ? await _inlineFontFaces(css, location.href, fonts)
+      : await _resolveCSSImports(css, location.href);
+  }));
+
+  endInlineBudget();
+  endInlineBudget = _startInlineBudget();
+
+  // 4f. Inline <img> srcs as base64 (existing 512 KB per-asset cap applies)
+  const imgEls = [...clone.querySelectorAll('img[src]')];
+  await Promise.allSettled(imgEls.map(async img => {
+    const src = img.getAttribute('src');
+    if (!src || src.startsWith('data:')) return;
+    const absolute = new URL(src, location.href).href;
+    const dataURI = await _fetchAsDataURI(absolute);
+    if (dataURI) img.setAttribute('src', dataURI);
   }));
 
   // 4h. Inline background-image style attributes — skip if result exceeds 100 KB
@@ -818,51 +1343,11 @@ async function captureDOMScreenshot(options = {}) {
     el.setAttribute('style', inlined);
   }));
 
-  // 4i. Replace <canvas> with <img> snapshots — use JPEG and skip if > 500 KB
-  const canvasEls = [...clone.querySelectorAll('canvas')];
-  const liveCanvases = [...document.querySelectorAll('canvas')];
-  canvasEls.forEach((cloneCanvas, i) => {
-    const live = liveCanvases[i];
-    if (!live) return;
-    try {
-      const dataURI = live.toDataURL('image/jpeg', 0.7);
-      if (dataURI.length > 500 * 1024) return; // skip oversized canvas snapshots
-      const img = document.createElement('img');
-      img.src = dataURI;
-      img.width = live.width;
-      img.height = live.height;
-      cloneCanvas.replaceWith(img);
-    } catch { /* tainted canvas — leave as-is */ }
-  });
+  endInlineBudget();
 
-  // 4j. Inline same-origin <iframe> content. cloneNode(true) only copies the
-  // <iframe src="..."> tag itself — the live contentDocument (where the real
-  // rendered content lives for iframe-embedded apps/previews) is never part
-  // of the clone. Without this, the renderer paints an empty iframe shell —
-  // a blank rectangle where the embedded content should be. Cross-origin
-  // iframes can't be introspected (browser same-origin policy blocks
-  // contentDocument access), so those are left as-is; there's no way to
-  // capture their content from here.
-  const iframeEls = [...clone.querySelectorAll('iframe')];
-  const liveIframes = [...document.querySelectorAll('iframe')];
-  iframeEls.forEach((cloneIframe, i) => {
-    const live = liveIframes[i];
-    if (!live) return;
-    try {
-      const doc = live.contentDocument;
-      if (!doc || !doc.body) return; // cross-origin or not yet loaded
-      const inner = doc.documentElement.cloneNode(true);
-      inner.querySelectorAll('script, noscript').forEach(el => el.remove());
-      const wrapper = document.createElement('div');
-      wrapper.setAttribute('data-tapko-iframe-inline', 'true');
-      const rect = live.getBoundingClientRect();
-      wrapper.style.cssText = `width:${rect.width}px;height:${rect.height}px;overflow:hidden;`;
-      wrapper.appendChild(inner);
-      cloneIframe.replaceWith(wrapper);
-    } catch { /* cross-origin iframe — leave as-is */ }
-  });
-
-  // 5. Serialize and minify
+  // 5. Serialize
+  _dedupeStyleDataURIs(clone);
+  const timingInlined = performance.now();
   let html = _serialiseClone(clone);
 
   // 6. Measure payload and apply cascading reduction if needed
@@ -893,7 +1378,7 @@ async function captureDOMScreenshot(options = {}) {
     format: 'webp',
     width: viewportWidth,
     height: viewportHeight,
-    devicePixelRatio: window.devicePixelRatio || 1
+    devicePixelRatio
   });
 
   let response;
@@ -902,11 +1387,7 @@ async function captureDOMScreenshot(options = {}) {
     const requestBody = buildRequestBody(html);
     console.log(`[Tapko] DOM renderer POST attempt ${attempt + 1} (${(payloadBytes / 1024 / 1024).toFixed(2)} MB)`);
 
-    response = await fetch(CONFIG.API.rendererUrl + '/render', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(requestBody)
-    });
+    response = await _postRender(requestBody, options.signal);
 
     if (response.ok) break;
 
@@ -926,6 +1407,7 @@ async function captureDOMScreenshot(options = {}) {
     throw new Error(`Renderer responded with ${response.status}`);
   }
 
+  const timingRendered = performance.now();
   const json = await response.json();
   let dataURL = `data:image/${json.format};base64,${json.image}`;
 
@@ -939,7 +1421,7 @@ async function captureDOMScreenshot(options = {}) {
         canvas.height = img.height;
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0);
-        const scale = img.width / window.innerWidth;
+        const scale = img.width / viewportWidth;
         _drawWidgetOverlay(ctx, widgetOverlay, scale);
         resolve(canvas.toDataURL('image/jpeg', 0.85));
       };
@@ -949,7 +1431,11 @@ async function captureDOMScreenshot(options = {}) {
   }
 
   const timingEnd = performance.now();
-  console.log(`[Tapko] DOM screenshot captured in ${(timingEnd - timingStart).toFixed(0)}ms`);
+  // Stage split so a slow capture says where the time went (snapshot =
+  // waiting for a frame + cloning; inline = asset fetches; render = renderer).
+  console.log(`[Tapko] DOM screenshot captured in ${(timingEnd - timingStart).toFixed(0)}ms ` +
+    `(snapshot ${(timingSnapshot - timingStart).toFixed(0)}, inline ${(timingInlined - timingSnapshot).toFixed(0)}, ` +
+    `render ${(timingRendered - timingInlined).toFixed(0)})`);
 
   return {
     dataURL,
@@ -958,7 +1444,7 @@ async function captureDOMScreenshot(options = {}) {
       scrollY,
       viewportWidth,
       viewportHeight,
-      devicePixelRatio: window.devicePixelRatio || 1,
+      devicePixelRatio,
       timestamp: new Date().toISOString(),
       url: location.href,
       userAgent: navigator.userAgent,
@@ -967,78 +1453,171 @@ async function captureDOMScreenshot(options = {}) {
   };
 }
 
+/** Page state a URL render is a function of. Serializable, so the queue can persist it. */
+function getRenderParams() {
+  return {
+    url: location.href,
+    scrollX: window.scrollX || window.pageXOffset,
+    scrollY: window.scrollY || window.pageYOffset,
+    width: window.innerWidth,
+    height: window.innerHeight,
+    devicePixelRatio: window.devicePixelRatio || 1
+  };
+}
+
+/** True while the page still matches the state `params` were captured at. */
+function renderParamsMatchPage(params) {
+  const now = getRenderParams();
+  return ['url', 'scrollX', 'scrollY', 'width', 'height', 'devicePixelRatio'].every(k => now[k] === params[k]);
+}
+
+/**
+ * Ask the renderer for a raw (no overlay) image of the live URL. Always asks
+ * for DPR 1: a DPR 2 screen would otherwise render 4x the pixels, which was the
+ * cause of 15-30s captures, and the screenshot only needs to be legible.
+ * @returns {Promise<string>} data URL
+ */
+async function renderURLImage(params, signal) {
+  const response = await _postRender({
+    url: params.url,
+    format: 'webp',
+    width: params.width,
+    height: params.height,
+    devicePixelRatio: Math.min(params.devicePixelRatio || 1, 1),
+    scrollX: params.scrollX,
+    scrollY: params.scrollY,
+  }, signal);
+
+  if (!response.ok) {
+    const err = new Error(`URL renderer responded with ${response.status}`);
+    err.status = response.status;
+    throw err;
+  }
+
+  const json = await response.json();
+  return `data:image/${json.format};base64,${json.image}`;
+}
+
+/** Paint the pin/card overlay onto a rendered image. Returns a JPEG data URL. */
+function compositeWidgetOverlay(dataURL, widgetOverlay) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.width;
+      canvas.height = img.height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      const scale = img.width / window.innerWidth;
+      _drawWidgetOverlay(ctx, widgetOverlay, scale);
+      resolve(canvas.toDataURL('image/jpeg', 0.85));
+    };
+    img.onerror = () => reject(new Error('Failed to load renderer image for overlay'));
+    img.src = dataURL;
+  });
+}
+
+function _urlMetadata(params) {
+  return {
+    scrollX: params.scrollX,
+    scrollY: params.scrollY,
+    viewportWidth: params.width,
+    viewportHeight: params.height,
+    devicePixelRatio: params.devicePixelRatio,
+    timestamp: new Date().toISOString(),
+    url: params.url,
+    userAgent: navigator.userAgent,
+    method: 'url-navigation'
+  };
+}
+
+// Pages (origin + path) where URL capture already failed in this page load.
+// A page the renderer can't load in time (bos.studiofreight.dev: a WebGL
+// scene behind a preloader that needs ~80 s of assets) fails the same way on
+// every comment, and each attempt cost ~27 s before the DOM fallback.
+const _urlCaptureFailed = new Set();
+const _pageKey = () => location.origin + location.pathname;
+
+/**
+ * True when a visible <canvas> covers at least a quarter of the viewport.
+ * The renderer re-runs the page from scratch in headless Chromium with no
+ * GPU, so a WebGL scene (or any JS-drawn canvas) comes back blank, at its
+ * first frame, or not at all, while the DOM snapshot carries the canvas's
+ * current pixels. URL capture of such a viewport "succeeds" with the wrong
+ * picture (bos.studiofreight.dev: a black frame at scroll 9000), so it is
+ * not attempted.
+ */
+function _viewportHasLiveCanvas(minFraction = 0.25) {
+  const vw = window.innerWidth, vh = window.innerHeight;
+  if (!vw || !vh) return false;
+  for (const c of document.querySelectorAll('canvas')) {
+    if (!c.width || !c.height) continue;
+    const r = c.getBoundingClientRect();
+    const w = Math.min(r.right, vw) - Math.max(r.left, 0);
+    const h = Math.min(r.bottom, vh) - Math.max(r.top, 0);
+    if (w <= 0 || h <= 0 || (w * h) / (vw * vh) < minFraction) continue;
+    const style = getComputedStyle(c);
+    if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') continue;
+    return true;
+  }
+  return false;
+}
+
+// Pin-spacer / Lenis / Locomotive markers were tried as skip signals and dropped:
+// extrafazant.nl has both and its URL capture is fine (4/5), so markers alone regress
+// good pages. Scroll-animated pages that blank out are caught by the renderer's
+// uniform-frame 422 (-> DOM fallback, sticky via _urlCaptureFailed).
+// Sticky per page session: once a page showed a live canvas, the rest of the session
+// skips URL capture even when the current view looks static (sweet-tape: canvas hero only
+// at the top, blank/wrong frames further down).
+const _urlSkipPages = new Map();
+function _urlSkipReason() {
+  const key = _pageKey();
+  if (_urlSkipPages.has(key)) return _urlSkipPages.get(key);
+  const reason = _viewportHasLiveCanvas() ? 'a live canvas fills the viewport' : null;
+  if (reason) _urlSkipPages.set(key, reason);
+  return reason;
+}
+
+/** Why URL capture should not be tried for this page right now, or null. Shared with the card's pre-capture. */
+function urlCaptureSkipReason(renderMode) {
+  if (renderMode === 'html') return 'renderMode is "html"';
+  if (_urlCaptureFailed.has(_pageKey())) return 'URL capture already failed on this page';
+  return _urlSkipReason();
+}
+
+/** Record a non-abort URL capture failure so later comments on this page go straight to DOM capture. */
+// A 422 (flat-colour frame) can be a transient preloader/animation state, so one
+// alone must not downgrade every later comment on the page (#122): two in a row do.
+const _url422Strikes = new Map();
+function markUrlCaptureFailed(err) {
+  if (err?.name === 'AbortError') return;
+  const key = _pageKey();
+  if (err?.status === 422) {
+    const n = (_url422Strikes.get(key) || 0) + 1;
+    _url422Strikes.set(key, n);
+    if (n < 2) return;
+  }
+  _urlCaptureFailed.add(key);
+}
+
 /**
  * Capture screenshot by sending the live page URL to the server-side renderer.
- * Puppeteer navigates the real URL directly — no DOM serialization, no asset
- * inlining, no payload limits. Works for any publicly accessible page and
- * produces the most faithful render because JS runs and CSS/fonts load natively.
+ * Puppeteer navigates the real URL directly: no DOM serialization, no asset
+ * inlining, no payload limits.
  *
  * @param {Object} options
  * @param {Object} [options.widgetOverlay] - Pin and card overlay data
+ * @param {Object} [options.renderParams] - Reuse params from getRenderParams()
+ * @param {AbortSignal} [options.signal]
  */
 async function captureURLScreenshot(options = {}) {
   const timingStart = performance.now();
-
-  const scrollX = window.scrollX || window.pageXOffset;
-  const scrollY = window.scrollY || window.pageYOffset;
-  const viewportWidth = window.innerWidth;
-  const viewportHeight = window.innerHeight;
-  const { widgetOverlay } = options;
-
-  const response = await fetch(CONFIG.API.rendererUrl + '/render', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      url: location.href,
-      format: 'webp',
-      width: viewportWidth,
-      height: viewportHeight,
-      devicePixelRatio: window.devicePixelRatio || 1,
-      scrollX,
-      scrollY,
-    })
-  });
-
-  if (!response.ok) throw new Error(`URL renderer responded with ${response.status}`);
-
-  const json = await response.json();
-  let dataURL = `data:image/${json.format};base64,${json.image}`;
-
-  if (widgetOverlay) {
-    dataURL = await new Promise((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        canvas.width = img.width;
-        canvas.height = img.height;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0);
-        const scale = img.width / window.innerWidth;
-        _drawWidgetOverlay(ctx, widgetOverlay, scale);
-        resolve(canvas.toDataURL('image/jpeg', 0.85));
-      };
-      img.onerror = () => reject(new Error('Failed to load renderer image for overlay'));
-      img.src = dataURL;
-    });
-  }
-
-  const timingEnd = performance.now();
-  console.log(`[Tapko] URL screenshot captured in ${(timingEnd - timingStart).toFixed(0)}ms`);
-
-  return {
-    dataURL,
-    metadata: {
-      scrollX,
-      scrollY,
-      viewportWidth,
-      viewportHeight,
-      devicePixelRatio: window.devicePixelRatio || 1,
-      timestamp: new Date().toISOString(),
-      url: location.href,
-      userAgent: navigator.userAgent,
-      method: 'url-navigation'
-    }
-  };
+  const params = options.renderParams || getRenderParams();
+  let dataURL = await renderURLImage(params, options.signal);
+  if (options.widgetOverlay) dataURL = await compositeWidgetOverlay(dataURL, options.widgetOverlay);
+  console.log(`[Tapko] URL screenshot captured in ${(performance.now() - timingStart).toFixed(0)}ms`);
+  return { dataURL, metadata: _urlMetadata(params) };
 }
 
 /**
@@ -1084,6 +1663,12 @@ async function captureScreenshot(options = {}) {
   }
 
   if (CONFIG.API.rendererUrl) {
+    // Snapshot the live DOM now, before the URL attempt: the fallback must
+    // show what the user saw when they submitted, not the page 20+ s later
+    // (scrolled on, animations moved, preloader states changed).
+    // A caller that snapshotted at the moment of Submit passes it in (#125).
+    const snapshot = options.snapshot || _snapshotDOM();
+    snapshot.catch(() => {});
     let captureOverlay = null;
     if (options.shadowRoot) {
       captureOverlay = new ScreenshotPermissionOverlay(options.shadowRoot);
@@ -1093,23 +1678,32 @@ async function captureScreenshot(options = {}) {
       // 1. URL navigation — simplest path; Puppeteer opens the live page.
       //    Falls back to DOM serialization if the page isn't publicly reachable
       //    (localhost, staging behind auth, non-200 responses from the renderer).
-      //    Skipped entirely when renderMode === 'html' (see doc comment above).
-      if (options.renderMode !== 'html') {
+      //    Skipped when renderMode === 'html' (see doc comment above), when it
+      //    already failed for this page, or when a live canvas fills the view.
+      const skipReason = urlCaptureSkipReason(options.renderMode);
+
+      if (!skipReason) {
         try {
           if (captureOverlay) captureOverlay.updateStatus('Capturing page…');
           console.log('[Tapko] Attempting URL-based screenshot');
           return await captureURLScreenshot(options);
         } catch (urlErr) {
+          markUrlCaptureFailed(urlErr);
+          if (urlErr.name === 'TimeoutError' || urlErr.name === 'AbortError') {
+            // The renderer is slow or the caller cancelled; the DOM fallback hits the same renderer.
+            console.warn('[Tapko] URL capture gave up:', urlErr.message, '- submitting without waiting further');
+            return null;
+          }
           console.warn('[Tapko] URL capture failed:', urlErr.message, '— falling back to DOM serialization');
         }
       } else {
-        console.log('[Tapko] renderMode is "html" — skipping URL-based screenshot, using DOM serialization');
+        console.log(`[Tapko] Skipping URL-based screenshot (${skipReason}), using DOM serialization`);
       }
 
       // 2. DOM serialization fallback.
       try {
         if (captureOverlay) captureOverlay.updateStatus('Analysing page…');
-        return await captureDOMScreenshot(options);
+        return await captureDOMScreenshot({ ...options, snapshot });
       } catch (domErr) {
         if (domErr.code === 'DOM_PAYLOAD_TOO_LARGE') {
           console.warn('[Tapko] DOM screenshot skipped — payload too large. Feedback will be submitted without a screenshot.');
@@ -1139,10 +1733,33 @@ async function captureScreenshot(options = {}) {
 
 export {
   captureScreenshot,
+  captureDOMScreenshot,
+  urlCaptureSkipReason,
+  markUrlCaptureFailed,
   captureURLScreenshot,
+  getRenderParams,
+  renderParamsMatchPage,
+  renderURLImage,
+  compositeWidgetOverlay,
   captureViewportScreenshot,
   generateThumbnail,
   dataURLToBlob,
   loadHtmlToImage as importHtmlToImage,
-  _resolveCSSImports
+  _resolveCSSImports,
+  _inlineCSSUrls,
+  _inlineFontFaces,
+  _loadedFontUrls,
+  _credentialsFor,
+  _fetchAsDataURI,
+  _serialiseClone,
+  _snapshotDOM,
+  _snapshotDOMSync,
+  _fixParagraphNesting,
+  _reducePayload,
+  _canvasReadsTransparent,
+  _dedupeStyleDataURIs,
+  _viewportHasLiveCanvas,
+  _urlSkipReason,
+  _urlSkipPages,
+  _urlCaptureFailed
 };
