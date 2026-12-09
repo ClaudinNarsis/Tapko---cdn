@@ -15,6 +15,6 @@ for (const name of fs.readdirSync(out).sort()) {
     r.some(x => x.error) && 'NO-CARD',
     r.some(x => x.syAfterSubmit != null && Math.abs(x.syAfterSubmit - x.sy) > 50) && 'scrolled-after-submit',
   ].filter(Boolean).join(' ');
-  rows.push(`${name.padEnd(16)} uploads ${up}/${r.length}  ${ms.length ? `max ${(Math.max(...ms) / 1000).toFixed(1)}s` : ''}  ${kinds} ${flags}`);
+  rows.push(`${name.padEnd(16)} uploads ${up}/${r.length}  ${ms.length ? `max ${(Math.max(...ms) / 1000).toFixed(1)}s` : ''}${r.some(x => x.note === 'waited-for-upload cap') ? ' (some hit the upload-wait cap)' : ''}  ${kinds} ${flags}`);
 }
 console.log(`\n${out}\n${rows.join('\n')}\nsheets: ${out}/*/sheet.png`);
