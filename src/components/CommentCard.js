@@ -85,6 +85,7 @@ class CommentCard {
       screenshotMode = 'auto',
       placeholderText,
       submitButtonText,
+      showBranding = false,
       anchorEl = null,
       anchorBasis = 0,
       surface = null
@@ -101,6 +102,7 @@ class CommentCard {
     this.screenshotMode = screenshotMode;
     this.placeholderText = placeholderText;
     this.submitButtonText = submitButtonText;
+    this.showBranding = showBranding === true;
     this.anchorEl = anchorEl;
     this.anchorBasis = anchorBasis;
     this.surface = surface;
@@ -271,6 +273,15 @@ class CommentCard {
     const submitBtn = root.querySelector(`.${CONFIG.CLASS_PREFIX}btn-submit`);
     if (submitBtn) {
       submitBtn.textContent = this.submitButtonText || CONFIG.DEFAULTS.submitButtonText;
+    }
+    // Free-plan "Powered by tapko" link (backend sets showBranding only for Free owners).
+    if (this.showBranding) {
+      const link = createElement('a', `${CONFIG.CLASS_PREFIX}powered-by`);
+      link.href = 'https://tapko.app/for/clients?utm_source=widget&utm_medium=powered_by';
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = 'Powered by tapko';
+      (root.querySelector(`.${CONFIG.CLASS_PREFIX}comment-bubble`) || root).appendChild(link);
     }
   }
 

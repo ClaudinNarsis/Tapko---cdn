@@ -154,3 +154,23 @@ describe('CommentCard — widgetSettings end-to-end wiring (index.js -> CommentC
     expect(submitBtn(card).textContent).toBe(CONFIG.DEFAULTS.submitButtonText);
   });
 });
+
+describe('CommentCard — showBranding (Free-plan "Powered by tapko" link)', () => {
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  const link = (card) => card.card.querySelector(`.${CONFIG.CLASS_PREFIX}powered-by`);
+
+  it('renders a safe, tagged link when showBranding is true', () => {
+    const a = link(makeCard({ showBranding: true }));
+    expect(a.href).toBe('https://tapko.app/for/clients?utm_source=widget&utm_medium=powered_by');
+    expect(a.target).toBe('_blank');
+    expect(a.rel).toContain('noopener');
+  });
+
+  it('renders nothing by default or when false', () => {
+    expect(link(makeCard({}))).toBeNull();
+    expect(link(makeCard({ showBranding: false }))).toBeNull();
+  });
+});
