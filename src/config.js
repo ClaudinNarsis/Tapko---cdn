@@ -85,6 +85,8 @@ export const CONFIG = {
     DRAWING_CLEARED: 'tapko:drawing:cleared',
     RECORDING_STARTED: 'tapko:recording:started',
     RECORDING_STOPPED: 'tapko:recording:stopped',
+    RECORDING_PAUSED: 'tapko:recording:paused',
+    RECORDING_RESUMED: 'tapko:recording:resumed',
     RECORDING_ENDED: 'tapko:recording:ended', // every end: stop, cap, cancel, or browser "Stop sharing"
     ERROR: 'tapko:error'
   },
