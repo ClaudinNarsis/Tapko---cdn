@@ -1252,6 +1252,9 @@ class CommentCard {
     // Snapshot pin/card geometry and typed text BEFORE the loading state
     // replaces the card contents (used to composite the overlay later).
     const widgetOverlay = this._precaptureEligible() ? this._buildWidgetOverlay() : null;
+    // The card is hidden right below (fast commenting), so any overlay built
+    // later from live DOM would read a 0x0 rect and no text: an empty bubble.
+    this._submittedCard = this._snapshotCard();
 
     // DOM-capture path (renderMode html, live canvas, URL capture failed here):
     // snapshot the page NOW, before the first await. The blocking capture
@@ -1733,6 +1736,15 @@ class CommentCard {
       overlay.pinY = this.coordinates.y;
     }
 
+    // Card hidden after submit: use the geometry/text frozen at submit time,
+    // positioned relative to the live pin (it may have scrolled into view since).
+    const sub = this._submittedCard;
+    if (sub && this.card && this.card.style.display === 'none') {
+      overlay.cardRect = { left: overlay.pinX + sub.dx, top: overlay.pinY + sub.dy, width: sub.width, height: sub.height };
+      overlay.cardText = sub.text;
+      return overlay;
+    }
+
     // Card bounding rect
     if (this.card) {
       const r = this.card.getBoundingClientRect();
@@ -1744,6 +1756,19 @@ class CommentCard {
     overlay.cardText = textarea ? textarea.value.trim().slice(0, 300) : '';
 
     return overlay;
+  }
+
+  /** Freeze card size/text and its offset from the pin, before the card is hidden. */
+  _snapshotCard() {
+    const o = this._buildWidgetOverlay();
+    if (!o.cardRect) return null;
+    return {
+      dx: o.cardRect.left - o.pinX,
+      dy: o.cardRect.top - o.pinY,
+      width: o.cardRect.width,
+      height: o.cardRect.height,
+      text: o.cardText
+    };
   }
 
   /**
