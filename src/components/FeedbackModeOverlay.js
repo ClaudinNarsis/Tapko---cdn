@@ -41,6 +41,13 @@ class FeedbackModeOverlay {
 
     // Create overlay container
     this.overlay = createElement('div', `${CONFIG.CLASS_PREFIX}feedback-overlay`);
+    // While a screen recording runs the overlay is click-through, so the user
+    // can use the page (buttons, checkboxes, forms) instead of starting a new
+    // comment, which would cancel the recording.
+    this._onRecordingStart = () => this.overlay?.classList.add(`${CONFIG.CLASS_PREFIX}recording-passthrough`);
+    this._onRecordingEnd = () => this.overlay?.classList.remove(`${CONFIG.CLASS_PREFIX}recording-passthrough`);
+    window.addEventListener(CONFIG.EVENTS.RECORDING_STARTED, this._onRecordingStart);
+    window.addEventListener(CONFIG.EVENTS.RECORDING_ENDED, this._onRecordingEnd);
     if (this.alwaysOn) {
       this.overlay.classList.add(`${CONFIG.CLASS_PREFIX}always-on`);
     }
@@ -181,6 +188,8 @@ class FeedbackModeOverlay {
    * Remove the overlay
    */
   destroy() {
+    window.removeEventListener(CONFIG.EVENTS.RECORDING_STARTED, this._onRecordingStart);
+    window.removeEventListener(CONFIG.EVENTS.RECORDING_ENDED, this._onRecordingEnd);
     if (this.overlay) {
       this.overlay.classList.remove(`${CONFIG.CLASS_PREFIX}visible`);
 

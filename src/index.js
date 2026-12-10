@@ -648,6 +648,13 @@ import debugLogger from './utils/DebugLogger.js';
         clearTimeout(this.escTimeout);
       }
 
+      // Esc while recording stops it (keeping the recording) instead of
+      // closing the card, which would cancel it.
+      if (this.activeCard?.recordingManager?.isRecording) {
+        this.activeCard.recordingManager.stopRecording();
+        return;
+      }
+
       this.escPressCount++;
 
       if (this.escPressCount === 1) {
@@ -899,6 +906,10 @@ import debugLogger from './utils/DebugLogger.js';
       if (!this.isInitialized || this.isDisabled) {
         return;
       }
+
+      // A tap during a recording is page interaction, never a new comment:
+      // replacing the card would cancel the recording.
+      if (this.activeCard?.recordingManager?.isRecording) return;
 
       debugLogger.logUserAction('feedback-tap', { tag: element?.tagName, x: Math.round(coordinates?.x), y: Math.round(coordinates?.y) });
 

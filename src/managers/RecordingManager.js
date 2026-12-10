@@ -114,6 +114,7 @@ class RecordingManager {
 
   _finish() {
     this._cleanup();
+    dispatchCustomEvent(CONFIG.EVENTS.RECORDING_ENDED);
     if (!this.chunks.length) return;
     // Exactly MIME_TYPE, never blob.type with codecs: the presigned PUT signs this string.
     const blob = new Blob(this.chunks, { type: MIME_TYPE });
