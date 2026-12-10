@@ -122,8 +122,10 @@ class FeedbackQueueManager {
           annotationData: feedbackData.annotationData, // NEW: Annotation data {paths, strokeColor, strokeWidth}
           logs: await this._toStored(feedbackData.logs),
           networkLogs: await this._toStored(feedbackData.networkLogs),
+          video: await this._toStored(feedbackData.video),
           ...(feedbackData.captureParams ? { captureParams: feedbackData.captureParams } : {}),
           context: feedbackData.context,
+          usage: feedbackData.usage,
           idempotencyKey: feedbackData.idempotencyKey,
           projectId: feedbackData.projectId,
           userId: feedbackData.userId,
@@ -143,6 +145,12 @@ class FeedbackQueueManager {
             bucket: null
           },
           networkLogs: {
+            status: 'pending',
+            url: null,
+            key: null,
+            bucket: null
+          },
+          video: {
             status: 'pending',
             url: null,
             key: null,
@@ -350,15 +358,17 @@ class FeedbackQueueManager {
       const steps = [
         ['screenshot', 'image/jpeg', 'screenshot'],
         ['logs', 'text/plain', 'logs'],
-        ['networkLogs', 'text/plain', 'logs']
+        ['networkLogs', 'text/plain', 'logs'],
+        ['video', 'video/webm', 'video']
       ];
       // Deferred capture (card closed before the screenshot was ready).
       await this._resolveDeferredCapture(item);
 
-      // Upload the three assets in parallel. updateItem writes the whole
-      // in-memory item, so concurrent writes can't lose each other's progress.
+      // Upload the assets in parallel. updateItem writes the whole in-memory
+      // item, so concurrent writes can't lose each other's progress.
       await Promise.all(steps.map(async ([step, mimeType, type]) => {
-        if (item.uploadProgress[step].status === 'completed' || !item.feedbackData[step]) return;
+        // Data check first: items queued before a step existed have no uploadProgress entry for it.
+        if (!item.feedbackData[step] || item.uploadProgress[step]?.status === 'completed') return;
         try {
           console.log(`[FeedbackQueue] Uploading ${step} for item ${item.id}...`);
           let blob = await this._toBlob(item.feedbackData[step], mimeType);
@@ -381,6 +391,8 @@ class FeedbackQueueManager {
           await this.updateItem(item.id, item);
           this.emit('queue:step-completed', { id: item.id, step });
         } catch (error) {
+          // A recording-only comment is empty without its video: retry the item instead.
+          if (step === 'video' && !item.feedbackData.description) throw error;
           console.error(`[FeedbackQueue] ${step} upload failed for item ${item.id}, submitting without it:`, error);
         }
       }));
@@ -420,11 +432,21 @@ class FeedbackQueueManager {
           };
         }
 
+        if (item.uploadProgress.video?.status === 'completed' && item.uploadProgress.video.key) {
+          assets.video = {
+            key: item.uploadProgress.video.key,
+            url: item.uploadProgress.video.url,
+            bucket: item.uploadProgress.video.bucket,
+            mimeType: 'video/webm'
+          };
+        }
+
         const payload = {
           title: item.feedbackData.title,
           description: item.feedbackData.description,
           assets: assets,
           context: item.feedbackData.context,
+          ...(item.feedbackData.usage ? { usage: item.feedbackData.usage } : {}),
           idempotencyKey: item.feedbackData.idempotencyKey,
           projectId: item.feedbackData.projectId,
           userId: item.feedbackData.userId,
@@ -586,11 +608,11 @@ class FeedbackQueueManager {
     // Generate file name
     const timestamp = Date.now();
     const random = Math.random().toString(36).substring(7);
-    const extension = mimeType === 'image/jpeg' ? 'jpg' : 'txt';
+    const extension = { 'image/jpeg': 'jpg', 'video/webm': 'webm' }[mimeType] || 'txt';
     const fileName = `${timestamp}-${random}.${extension}`;
 
     // Determine folder name based on type
-    const folderName = type === 'screenshot' ? 'screenshots' : 'logs';
+    const folderName = { screenshot: 'screenshots', video: 'recordings' }[type] || 'logs';
 
     // Get presigned URL
     const presignedData = await this.apiClient.getPresignedUrl({

@@ -10,6 +10,7 @@ const captureScreenshot = vi.fn().mockResolvedValue(null);
 const captureDOMScreenshot = vi.fn();
 const urlCaptureSkipReason = vi.fn(() => null);
 const markUrlCaptureFailed = vi.fn();
+const snapshotDOM = vi.fn(() => Promise.resolve({ clone: 'snap' }));
 vi.mock('../src/utils/screenshot.js', () => ({
   captureScreenshot: (...a) => captureScreenshot(...a),
   dataURLToBlob: () => new Blob([new Uint8Array([1])], { type: 'image/jpeg' }),
@@ -21,7 +22,7 @@ vi.mock('../src/utils/screenshot.js', () => ({
   captureDOMScreenshot: (...a) => captureDOMScreenshot(...a),
   urlCaptureSkipReason: (...a) => urlCaptureSkipReason(...a),
   markUrlCaptureFailed: (...a) => markUrlCaptureFailed(...a),
-  _snapshotDOM: () => Promise.resolve({ clone: 'snap' })
+  _snapshotDOM: (...a) => snapshotDOM(...a)
 }));
 
 // CONFIG is frozen; a mutable stand-in lets tests toggle the renderer URL.
@@ -53,6 +54,7 @@ describe('CommentCard — non-blocking submit', () => {
     captureDOMScreenshot.mockReset();
     urlCaptureSkipReason.mockReturnValue(null);
     markUrlCaptureFailed.mockClear();
+    snapshotDOM.mockClear();
     enqueue = vi.fn().mockResolvedValue('q1');
     window.Tapko = { queueManager: { initialized: true, enqueue, processQueue: vi.fn() } };
     vi.spyOn(console, 'log').mockImplementation(() => {});
@@ -64,6 +66,25 @@ describe('CommentCard — non-blocking submit', () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     document.body.innerHTML = '';
+  });
+
+  it('blocking capture after the card hides still paints the typed text and card rect', async () => {
+    rendererState.url = ''; // no pre-capture: blocking path rebuilds the overlay after the card is hidden
+    const card = makeCard();
+    const ta = card.card.querySelector('textarea');
+    ta.value = 'rapid comment';
+    // like a real browser: a display:none card measures 0x0
+    card.card.getBoundingClientRect = () => card.card.style.display === 'none'
+      ? { left: 0, top: 0, width: 0, height: 0 }
+      : { left: 50, top: 60, width: 200, height: 100 };
+    card.pinMarker = { getBoundingClientRect: () => ({ left: 4, top: 4, width: 12, height: 12 }), classList: { add() {}, remove() {} } };
+    card._scrollPinToCenter = async () => {};
+    const done = card._submitQueued('rapid comment', ta);
+    await vi.advanceTimersByTimeAsync(500);
+    await done;
+    const opts = captureScreenshot.mock.calls[0][0];
+    expect(opts.widgetOverlay.cardText).toBe('rapid comment');
+    expect(opts.widgetOverlay.cardRect).toEqual({ left: 50, top: 60, width: 200, height: 100 });
   });
 
   it('starts the pre-capture ~1s after open and not before', async () => {
@@ -173,5 +194,32 @@ describe('CommentCard — non-blocking submit', () => {
     const domOpts = captureDOMScreenshot.mock.calls[0][0];
     expect(domOpts.widgetOverlay).toBeTruthy();
     await expect(domOpts.snapshot).resolves.toEqual({ clone: 'snap' });
+  });
+  // #125 basement.studio S-midscroll: the DOM capture showed the section the
+  // user scrolled to after Submit. The blocking path awaited (loading state,
+  // pin scroll, rAF, 50 ms, canvas frame polling) before reading scroll/layout.
+  it('DOM path: snapshots the page synchronously at Submit and captures from that snapshot', async () => {
+    urlCaptureSkipReason.mockReturnValue('a live canvas fills the viewport');
+    const card = makeCard();
+    await vi.advanceTimersByTimeAsync(1100);
+    const submit = card._submitQueued('hello', card.card.querySelector('textarea'));
+    expect(snapshotDOM).toHaveBeenCalledTimes(1); // before the first await returned
+    await vi.advanceTimersByTimeAsync(1000);
+    await submit;
+    const opts = captureScreenshot.mock.calls[0][0];
+    await expect(opts.snapshot).resolves.toEqual({ clone: 'snap' });
+    expect(opts.widgetOverlay).toBeTruthy();
+  });
+
+  it('DOM path: no early snapshot when the pin is off screen (capture scrolls it into view first)', async () => {
+    const card = makeCard();
+    card.renderMode = 'html';
+    card._isPinVisible = () => false;
+    card._scrollPinToCenter = async () => {};
+    const submit = card._submitQueued('hello', card.card.querySelector('textarea'));
+    await vi.advanceTimersByTimeAsync(1000);
+    await submit;
+    expect(snapshotDOM).not.toHaveBeenCalled();
+    expect(captureScreenshot.mock.calls[0][0].snapshot).toBeUndefined();
   });
 });

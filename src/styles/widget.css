@@ -565,6 +565,16 @@
   animation: none;
 }
 
+/* Recording: clicks go to the page underneath. Tint and pulse stay off so the
+   recording shows the page as it is. */
+.dtc-feedback-overlay.dtc-recording-passthrough {
+  pointer-events: none;
+  cursor: auto;
+  background: transparent;
+  box-shadow: none;
+  animation: none;
+}
+
 .dtc-feedback-overlay.dtc-drawing-mode {
   cursor: crosshair;
   background: rgba(79, 70, 229, 0.06);
@@ -684,6 +694,21 @@
   animation: dtc-pulse 2s infinite ease-in-out;
   pointer-events: none;
   cursor: default;
+}
+
+/* Saving pin: draft pin with a subtle spinning ring while the submit finishes */
+.dtc-comment-pin.dtc-saving {
+  opacity: 1;
+  animation: none;
+}
+.dtc-comment-pin.dtc-saving::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border-radius: 50%;
+  border: 2px solid rgba(79, 70, 229, 0.25);
+  border-top-color: #4f46e5;
+  animation: dtc-spin 0.8s linear infinite;
 }
 
 /* Active pin hover state */
@@ -1177,15 +1202,160 @@
   color: #4b5563;
 }
 
-.dtc-btn-draw {
-  background: #f3f4f6;
-  color: #4b5563;
-  margin-left: auto;
+.dtc-attach-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
 }
 
-.dtc-btn-draw:hover {
-  background: #e5e7eb;
+/* A recording replaces the screenshot, so Draw has nothing to annotate. */
+.dtc-attach-row.dtc-has-recording > .dtc-btn-draw {
+  display: none;
+}
+
+.dtc-record-attached-box {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #c7d2fe;
+  border-radius: 10px;
+  background: #eef2ff;
+}
+
+.dtc-record-attached-box {
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.dtc-record-attached-box:hover,
+.dtc-record-attached-box:focus-visible {
+  background: #e0e7ff;
+  border-color: #818cf8;
+  outline: none;
+}
+
+/* Recording preview: half the screen, centred, over a dimmed page. */
+.dtc-recording-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.6);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.dtc-recording-preview-frame {
+  position: relative;
+  width: 50vw;
+  height: 50vh;
+  min-width: min(320px, 92vw);
+  min-height: min(200px, 60vh);
+  background: #000;
+  border-radius: 12px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+
+.dtc-recording-preview-frame video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 12px;
+}
+
+.dtc-recording-preview-close {
+  position: absolute;
+  top: -14px;
+  right: -14px;
+  z-index: 1;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 50%;
+  background: #ffffff;
+  color: #111827;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.dtc-recording-preview-close:hover {
+  background: #f3f4f6;
+}
+
+.dtc-record-attached-icon {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: #4f46e5;
+  color: #ffffff;
+  display: grid;
+  place-items: center;
+}
+
+.dtc-record-attached {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.dtc-record-attached-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: #1e1b4b;
+}
+
+.dtc-record-attached-time {
+  font-size: 12px;
+  color: #6366f1;
+  font-variant-numeric: tabular-nums;
+}
+
+.dtc-attach-row > .dtc-btn-draw,
+.dtc-attach-row > .dtc-record-row {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Draw + Record screen: two equal, plain, labelled buttons */
+.dtc-attach-row .dtc-btn-draw,
+.dtc-attach-row .dtc-btn-record:not(.dtc-recording) {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  justify-content: flex-start;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #ffffff;
   color: #374151;
+  padding: 10px 8px;
+  font-size: 13px;
+  font-weight: 500;
+  gap: 6px;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.dtc-attach-row .dtc-btn-draw:hover:not(:disabled),
+.dtc-attach-row .dtc-btn-record:not(.dtc-recording):hover {
+  background: #f9fafb;
+}
+
+.dtc-attach-row .dtc-btn-record:not(.dtc-recording) {
+  color: #b91c1c;
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.dtc-attach-row .dtc-btn-record:not(.dtc-recording):hover {
+  background: #fee2e2;
 }
 
 .dtc-btn-draw svg {
@@ -1193,7 +1363,174 @@
   height: 16px;
 }
 
+.dtc-record-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: #4b5563;
+}
+
+.dtc-btn-record,
+.dtc-remove-recording {
+  border: none;
+  border-radius: 8px;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-family: inherit;
+  cursor: pointer;
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.dtc-btn-record.dtc-recording {
+  background: #dc2626;
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+}
+
+.dtc-btn-record.dtc-recording {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dtc-stop-square {
+  width: 10px;
+  height: 10px;
+  background: #ffffff;
+  border-radius: 2px;
+}
+
+.dtc-rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #dc2626;
+  animation: dtc-rec-pulse 1.2s ease-in-out infinite;
+}
+
+.dtc-rec-dot.dtc-rec-dot-paused {
+  background: #f59e0b;
+  animation: none;
+}
+
+.dtc-rec-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #111827;
+  white-space: nowrap;
+}
+
+.dtc-pill-btn {
+  border: none;
+  border-radius: 999px;
+  padding: 6px 12px;
+  font: 600 13px inherit;
+  font-family: inherit;
+  cursor: pointer;
+  background: #f3f4f6;
+  color: #374151;
+  white-space: nowrap;
+}
+
+.dtc-pill-btn:hover {
+  background: #e5e7eb;
+}
+
+.dtc-pill-btn.dtc-pill-primary {
+  background: #4f46e5;
+  color: #ffffff;
+}
+
+.dtc-pill-btn.dtc-pill-primary:hover {
+  background: #4338ca;
+}
+
+.dtc-rec-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: #111827;
+}
+
+@keyframes dtc-rec-pulse {
+  50% { opacity: 0.3; }
+}
+
+/* Recording: card collapses to a small fixed bar at the top right. */
+.dtc-comment-card-v2.dtc-record-mini {
+  position: fixed !important;
+  top: 16px !important;
+  right: 16px !important;
+  left: auto !important;
+  width: auto;
+}
+
+/* Paused: a larger banner at the bottom centre, where the choice is hard to miss. */
+.dtc-comment-card-v2.dtc-record-mini.dtc-record-paused {
+  top: auto !important;
+  bottom: 32px !important;
+  right: auto !important;
+  left: 50% !important;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 32px);
+}
+
+.dtc-record-paused .dtc-comment-bubble {
+  max-width: none;
+  padding: 14px 20px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.25);
+}
+
+.dtc-record-paused .dtc-record-row {
+  gap: 14px;
+}
+
+.dtc-record-paused .dtc-rec-dot {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.dtc-record-paused .dtc-rec-title {
+  font-size: 17px;
+}
+
+.dtc-record-paused .dtc-rec-time {
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 500;
+  color: #6b7280;
+}
+
+.dtc-record-paused .dtc-pill-btn {
+  padding: 10px 18px;
+  font-size: 15px;
+}
+
+.dtc-record-mini .dtc-comment-bubble {
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 999px;
+}
+
+.dtc-record-mini .dtc-comment-bubble > :not(.dtc-attach-row),
+.dtc-record-mini .dtc-btn-draw {
+  display: none !important;
+}
+
+.dtc-record-mini .dtc-attach-row {
+  margin-top: 0;
+}
+
+.dtc-btn-draw:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
 .dtc-btn-submit {
+  margin-left: auto;
   background: #4f46e5;
   color: #ffffff;
   box-shadow: 0 2px 4px rgba(79, 70, 229, 0.2);

@@ -2,6 +2,29 @@
 
 All notable changes to Tapko CDN Widget are documented here.
 
+## [4.8.0.0] - 2026-12-09
+
+### Added
+- Screen recording: a Record button in the comment card records the current tab, optionally with the mic, for up to 60 s with a countdown. A recording-only comment can be submitted. The button is hidden in browsers that can't record (for example iOS)
+- Each submit now sends a small `usage` object (`hasAnnotation`, `hasRecording`, `hasScreenshot`) so the backend can record a GA4 usage event. It is not stored on the feedback
+
+### Changed
+- The comment card closes the moment you press Submit, and the pin shows a saving ring while the screenshot and upload finish
+- Draw and Record screen are now two equal labelled buttons under the text box (Draw has a scribble icon), and the mic is on by default with no separate toggle
+- While recording, the comment card collapses to a small pill at the top right with a timer and a Stop button, so the page stays visible. It keeps recording across client-side page changes
+- While recording, the page is usable: clicks, forms and checkboxes go to the page instead of starting a new comment (which used to cancel the recording). Esc stops the recording and keeps it
+- Leaving the page while recording (for example a button that navigates) pauses the recording. Coming back with Back shows a "Recording paused" banner at the bottom centre of the screen with Resume, Restart and Stop. Resume continues into the same video with a fresh screen share; Restart starts over; Stop keeps what was captured. Time away is not recorded and does not count toward the 60 s limit
+- Once a recording is attached, the Draw button hides and a prominent "Recording attached" box with the duration and a remove button takes its place
+- Clicking the attached recording plays it in a centred preview over a dimmed page, half the screen wide and tall, with a close button. Esc, the backdrop and the close button all close it
+
+### Fixed
+- Recording preview: recordings now get their real length written into the file when you stop (the browser leaves it out), so the preview no longer has to jump to the end and back to find the length, which could interfere with first-play audio. Playback starts after that, not during it. The saved video also shows its length everywhere
+- Pages whose 3D or WebGL scene only redraws on scroll (react-three-fiber on-demand rendering) no longer submit a blank canvas in screenshots
+- Screenshots keep their styling on heavy pages. Stylesheets are inlined first with their own time budget, so images and fonts can no longer use it up and leave the page unstyled
+- One flat-colour server render (for example a preloader still on screen) no longer switches every later comment on that page to in-page capture. It takes two in a row
+- Screenshots of the page as it was at Submit: the snapshot is taken at the moment you press Submit, so scrolling right after no longer captures the wrong section
+- Autoplay hero videos show their current frame in screenshots instead of a grey gradient, and site web fonts are kept in screenshots
+
 ## [4.7.2.0] - 2026-11-26
 
 ### Changed

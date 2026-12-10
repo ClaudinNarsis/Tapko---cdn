@@ -29,6 +29,13 @@ import {
   _snapshotDOM
 } from '../utils/screenshot.js';
 import { toAnchorCoords } from '../utils/anchorCoords.js';
+import { withWebmDuration } from '../utils/webmDuration.js';
+
+// Scribble (squiggle) icon for the Draw button, record dot for Record.
+const SCRIBBLE_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c3-7 5-7 7-3s4 4 6-3 3-6 5-3"/></svg>';
+const RECORD_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/></svg>';
+const PLAY_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+const drawButtonInner = (hasDrawing) => `${SCRIBBLE_ICON}${hasDrawing ? 'Edit drawing' : 'Draw'}`;
 import {
   createElement,
   removeElement,
@@ -119,11 +126,8 @@ class CommentCard {
     this._priorityDropdownMatches = [];
     this._priorityDropdownHighlight = -1;
 
-    // Recording UI elements
-    this.micIcon = null;
-    this.recordingPill = null;
-    this.timerSpan = null;
-    this.timerInterval = null;
+    // Attached screen recording: { blob, duration } (RecordingManager.onStop)
+    this.recording = null;
 
     // Callbacks
     this.onDrawRequested = null;
@@ -234,17 +238,12 @@ class CommentCard {
           <span class="${CONFIG.CLASS_PREFIX}priority-chip" hidden></span>
           <div class="${CONFIG.CLASS_PREFIX}comment-micro-label">Tip: /high /medium /low sets priority</div>
         </div>
+        <div class="${CONFIG.CLASS_PREFIX}attach-row">
+          <button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">${drawButtonInner(false)}</button>
+          ${RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
+        </div>
         <div class="${CONFIG.CLASS_PREFIX}comment-actions">
           <button type="button" class="${CONFIG.CLASS_PREFIX}btn-cancel">Cancel</button>
-          <button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">
-            <svg viewBox="0 0 24 24" width="16" height="16">
-              <path d="M12 19l7-7 3 3-7 7-3-3z" fill="none" stroke="currentColor" stroke-width="2"/>
-              <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" fill="none" stroke="currentColor" stroke-width="2"/>
-              <path d="M2 2l7.586 7.586" stroke="currentColor" stroke-width="2"/>
-              <circle cx="11" cy="11" r="2" fill="currentColor"/>
-            </svg>
-            Attach annotations
-          </button>
           <button type="button" class="${CONFIG.CLASS_PREFIX}btn-submit"></button>
         </div>
       </div>
@@ -360,6 +359,8 @@ class CommentCard {
       });
     }
 
+    this._renderRecordRow();
+
     // Draw button
     const drawBtn = this.card.querySelector(`.${CONFIG.CLASS_PREFIX}btn-draw`);
     if (drawBtn) {
@@ -461,6 +462,163 @@ class CommentCard {
         this._priorityDropdownHighlight = Number(item.dataset.index);
         this._acceptPriorityDropdownHighlight();
       });
+    }
+  }
+
+  /**
+   * Record row (only rendered when RecordingManager.isSupported()), drawn from
+   * instance state so it survives _renderBubbleContent() re-renders.
+   * States: idle (Record + Mic), recording (Stop + countdown), attached.
+   */
+  _renderRecordRow() {
+    const row = this.card.querySelector(`.${CONFIG.CLASS_PREFIX}record-row`);
+    if (!row) return;
+    const p = CONFIG.CLASS_PREFIX;
+    const rm = this.recordingManager;
+    const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+
+    if (rm.isRecording && rm.isPaused) {
+      // The capture ended (page left). Resume continues into the same recording.
+      row.innerHTML = `<span class="${p}rec-dot ${p}rec-dot-paused" aria-hidden="true"></span>
+        <span class="${p}rec-title">Recording paused</span>
+        <span class="${p}rec-time" aria-live="polite">${fmt(rm.getRemainingSeconds())} left</span>
+        <button type="button" class="${p}pill-btn ${p}pill-primary" data-action="resume">Resume</button>
+        <button type="button" class="${p}pill-btn" data-action="restart">Restart</button>
+        <button type="button" class="${p}pill-btn" data-action="finish">Stop</button>`;
+      const act = (name) => row.querySelector(`[data-action="${name}"]`);
+      act('resume').addEventListener('click', async () => {
+        await rm.resume();
+        if (this.card) this._renderRecordRow();
+      });
+      act('restart').addEventListener('click', async () => {
+        try { await rm.restartRecording(); } catch (error) { this._showError(error.message); }
+        if (this.card) this._renderRecordRow();
+      });
+      act('finish').addEventListener('click', () => rm.stopRecording());
+    } else if (rm.isRecording) {
+      row.innerHTML = `<span class="${p}rec-dot" aria-hidden="true"></span>
+        <span class="${p}rec-time" aria-live="polite">${fmt(rm.getRemainingSeconds())}</span>
+        <button type="button" class="${p}btn-record ${p}recording" aria-label="Stop recording"><span class="${p}stop-square" aria-hidden="true"></span>Stop</button>`;
+      row.querySelector('button').addEventListener('click', () => rm.stopRecording());
+    } else if (this.recording) {
+      row.innerHTML = `<div class="${p}record-attached-box" role="button" tabindex="0" title="Play recording" aria-label="Play recording preview">
+          <span class="${p}record-attached-icon" aria-hidden="true">${PLAY_ICON}</span>
+          <span class="${p}record-attached"><b class="${p}record-attached-title">Recording attached</b><span class="${p}record-attached-time">${fmt(Math.round(this.recording.duration / 1000))} · click to preview</span></span>
+          <button type="button" class="${p}remove-recording" title="Remove recording" aria-label="Remove recording">✕</button>
+        </div>`;
+      const box = row.querySelector(`.${p}record-attached-box`);
+      box.addEventListener('click', () => this._openRecordingPreview());
+      box.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this._openRecordingPreview(); }
+      });
+      row.querySelector('button').addEventListener('click', (e) => {
+        e.stopPropagation(); // the ✕ sits inside the clickable box
+        this._closeRecordingPreview();
+        this.recording = null;
+        this._renderRecordRow();
+      });
+    } else {
+      // Voice is on by default; the browser asks for the mic once, and a denied mic records without narration.
+      row.innerHTML = `<button type="button" class="${p}btn-record">${RECORD_ICON}Record screen</button>`;
+      row.querySelector('button').addEventListener('click', () => this._startRecording(true));
+    }
+
+    // While recording the card shrinks to a fixed top-right bar (Stop + timer).
+    // The rest of the card stays in the DOM, hidden, so typed text survives.
+    this.card.classList.toggle(`${p}record-mini`, rm.isRecording);
+    this.card.classList.toggle(`${p}record-paused`, rm.isRecording && rm.isPaused);
+    row.parentElement.classList.toggle(`${p}has-recording`, !!this.recording && !rm.isRecording);
+
+    // Draw starts its own capture; never run both at once.
+    const drawBtn = this.card.querySelector(`.${p}btn-draw`);
+    if (drawBtn) drawBtn.disabled = rm.isRecording;
+  }
+
+  /**
+   * Play the attached recording in a centred overlay (half the screen), with a
+   * close button. Esc closes it first, before the widget's own Esc handling.
+   */
+  _openRecordingPreview() {
+    if (!this.recording || this._recordingPreview) return;
+    const p = CONFIG.CLASS_PREFIX;
+    const url = URL.createObjectURL(this.recording.blob);
+    const overlay = createElement('div', `${p}recording-preview`);
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'Recording preview');
+    overlay.innerHTML = `<div class="${p}recording-preview-frame">
+        <button type="button" class="${p}recording-preview-close" aria-label="Close preview">✕</button>
+        <video controls playsinline></video>
+      </div>`;
+    const video = overlay.querySelector('video');
+    video.src = url;
+    // Start playback only once metadata is settled. Autoplaying while the duration seek below
+    // is in flight can leave the audio renderer broken (audio drops out on the first play).
+    const play = () => video.play().catch(() => {});
+    video.addEventListener('loadedmetadata', () => {
+      // MediaRecorder webm has no duration header: seek to the end once so the seek bar works.
+      if (video.duration === Infinity) {
+        video.addEventListener('durationchange', () => {
+          video.addEventListener('seeked', play, { once: true });
+          video.currentTime = 0;
+        }, { once: true });
+        video.currentTime = 1e101;
+      } else {
+        play();
+      }
+    });
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) this._closeRecordingPreview(); });
+    overlay.querySelector(`.${p}recording-preview-close`).addEventListener('click', () => this._closeRecordingPreview());
+    // Capture phase on window: runs before the widget's document-level Esc handler.
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      this._closeRecordingPreview();
+    };
+    window.addEventListener('keydown', onKey, true);
+    this.shadowRoot.appendChild(overlay);
+    this._recordingPreview = { overlay, url, onKey };
+    overlay.querySelector(`.${p}recording-preview-close`).focus();
+  }
+
+  _closeRecordingPreview() {
+    const preview = this._recordingPreview;
+    if (!preview) return;
+    this._recordingPreview = null;
+    window.removeEventListener('keydown', preview.onKey, true);
+    const video = preview.overlay.querySelector('video');
+    if (video) { video.pause(); video.removeAttribute('src'); }
+    preview.overlay.remove();
+    URL.revokeObjectURL(preview.url);
+  }
+
+  async _startRecording(withMic) {
+    const rm = this.recordingManager;
+    rm.onTick = (remaining) => {
+      const time = this.card && this.card.querySelector(`.${CONFIG.CLASS_PREFIX}rec-time`);
+      if (time) time.textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+    };
+    rm.onPause = () => { if (this.card) this._renderRecordRow(); };
+    rm.onStop = async (result) => {
+      // Give the webm a real duration (MediaRecorder leaves it out), so the preview,
+      // the dashboard and downloads all know the length without seek tricks.
+      const blob = await withWebmDuration(result.blob, result.duration);
+      if (!this.card) return; // card closed while this ran
+      this.recording = { ...result, blob, size: blob.size };
+      this._renderRecordRow();
+    };
+    // Redraw the row on every end, including ones that hand over no recording
+    // (capture ended by leaving the page), so it never keeps saying "recording".
+    if (!this._onRecordingEnded) {
+      this._onRecordingEnded = () => { if (this.card) this._renderRecordRow(); };
+      window.addEventListener(CONFIG.EVENTS.RECORDING_ENDED, this._onRecordingEnded);
+    }
+    debugLogger.logUserAction('comment-card-record-click', { withMic });
+    try {
+      if (await rm.startRecording({ withMic })) this._renderRecordRow();
+    } catch (error) {
+      this._showError(error.message);
     }
   }
 
@@ -679,13 +837,7 @@ class CommentCard {
           if (drawBtn) {
             drawBtn.disabled = false;
             drawBtn.innerHTML = `
-              <svg viewBox="0 0 24 24" width="16" height="16">
-                <path d="M12 19l7-7 3 3-7 7-3-3z" fill="none" stroke="currentColor" stroke-width="2"/>
-                <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" fill="none" stroke="currentColor" stroke-width="2"/>
-                <path d="M2 2l7.586 7.586" stroke="currentColor" stroke-width="2"/>
-                <circle cx="11" cy="11" r="2" fill="currentColor"/>
-              </svg>
-              ${this.annotationData ? 'Edit annotations' : 'Attach annotations'}
+              ${drawButtonInner(!!this.annotationData)}
             `;
           }
 
@@ -745,13 +897,7 @@ class CommentCard {
         if (drawBtn) {
           drawBtn.disabled = false;
           drawBtn.innerHTML = `
-            <svg viewBox="0 0 24 24" width="16" height="16">
-              <path d="M12 19l7-7 3 3-7 7-3-3z" fill="none" stroke="currentColor" stroke-width="2"/>
-              <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" fill="none" stroke="currentColor" stroke-width="2"/>
-              <path d="M2 2l7.586 7.586" stroke="currentColor" stroke-width="2"/>
-              <circle cx="11" cy="11" r="2" fill="currentColor"/>
-            </svg>
-            Attach annotations
+            ${drawButtonInner(false)}
           `;
         }
 
@@ -865,19 +1011,12 @@ class CommentCard {
         <div class="${CONFIG.CLASS_PREFIX}comment-micro-label">Tip: /high /medium /low sets priority</div>
       </div>
       ${screenshotPreviewHTML}
+      <div class="${CONFIG.CLASS_PREFIX}attach-row">
+        ${!this.screenshotProvider ? `<button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">${drawButtonInner(!!this.drawingData)}</button>` : ''}
+        ${RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
+      </div>
       <div class="${CONFIG.CLASS_PREFIX}comment-actions">
         <button type="button" class="${CONFIG.CLASS_PREFIX}btn-cancel">Cancel</button>
-        ${!this.screenshotProvider ? `
-        <button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">
-          <svg viewBox="0 0 24 24" width="16" height="16">
-            <path d="M12 19l7-7 3 3-7 7-3-3z" fill="none" stroke="currentColor" stroke-width="2"/>
-            <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" fill="none" stroke="currentColor" stroke-width="2"/>
-            <path d="M2 2l7.586 7.586" stroke="currentColor" stroke-width="2"/>
-            <circle cx="11" cy="11" r="2" fill="currentColor"/>
-          </svg>
-          ${this.drawingData ? 'Edit annotations' : 'Attach annotations'}
-        </button>
-        ` : ''}
         <button type="button" class="${CONFIG.CLASS_PREFIX}btn-submit"></button>
       </div>
     `;
@@ -1068,7 +1207,11 @@ class CommentCard {
     this.priority = priority;
 
     // Validate input
-    if (!text && !this.drawingData) {
+    if (this.recordingManager.isRecording) {
+      this._showError('Stop the recording first');
+      return;
+    }
+    if (!text && !this.drawingData && !this.recording) {
       this._showError('Please enter a comment or add a drawing');
       return;
     }
@@ -1091,6 +1234,9 @@ class CommentCard {
 
     } catch (error) {
       console.error('[Tapko] Submit error:', error);
+      // Bring the card back so the error is visible
+      if (this.card) this.card.style.display = '';
+      this.pinMarker?.classList.remove(`${CONFIG.CLASS_PREFIX}saving`);
       this._showError('Failed to submit comment. Please try again.');
       this.isSubmitting = false;
     }
@@ -1106,15 +1252,33 @@ class CommentCard {
     // Snapshot pin/card geometry and typed text BEFORE the loading state
     // replaces the card contents (used to composite the overlay later).
     const widgetOverlay = this._precaptureEligible() ? this._buildWidgetOverlay() : null;
+    // The card is hidden right below (fast commenting), so any overlay built
+    // later from live DOM would read a 0x0 rect and no text: an empty bubble.
+    this._submittedCard = this._snapshotCard();
 
-    this._showLoading('Preparing...');
+    // DOM-capture path (renderMode html, live canvas, URL capture failed here):
+    // snapshot the page NOW, before the first await. The blocking capture
+    // below waits on the loading state, rAF and a settle delay before it reads
+    // scroll and layout, so a user who scrolls right after Submit got the
+    // section they scrolled to (#125). Skipped when the pin is off screen:
+    // that capture scrolls the pin into view first.
+    let submitSnapshot = null;
+    if (this._domCaptureAtSubmit(widgetOverlay)) {
+      submitSnapshot = { snapshot: _snapshotDOM(), widgetOverlay: this._buildWidgetOverlay() };
+      submitSnapshot.snapshot.catch(() => {});
+    }
+
+    // Close the card instantly; the draft pin shows a "saving" ring while the
+    // screenshot/queue work finishes (no blocking text).
+    this.card.style.display = 'none';
+    this.pinMarker?.classList.add(`${CONFIG.CLASS_PREFIX}saving`);
 
     // 1. Screenshot: use an existing one, otherwise wait at most
     //    SUBMIT_CAPTURE_WAIT_MS for the pre-capture; if it is not ready the
     //    queue worker finishes it in the background (deferred).
     let deferred = null; // { captureParams, capturePromise }
     let captureOutcome = 'existing';
-    if (!this.screenshot) {
+    if (!this.screenshot && !this._recordingReplacesCapture()) {
       if (this.screenshotProvider) {
         // Use external provider (integrated flow)
         const data = await this.screenshotProvider();
@@ -1131,7 +1295,9 @@ class CommentCard {
       if (!this.screenshot && !deferred && !this.screenshotProvider) {
         // DOM mode, pre-capture invalid/failed, or pin off-screen: blocking capture (time-budgeted).
         captureOutcome = captureOutcome === 'existing' ? 'blocking' : `${captureOutcome}+blocking`;
-        await this._captureScreenshot(textarea);
+        // A submit-time snapshot is only valid on the DOM path it was taken
+        // for; a pre-capture that failed or went stale here re-snapshots.
+        await this._captureScreenshot(textarea, captureOutcome === 'blocking' ? submitSnapshot : null);
       }
     }
     const captureMs = performance.now() - submitStart;
@@ -1166,6 +1332,8 @@ class CommentCard {
       annotationData: this.annotationData,     // NEW: Annotation data
       logs: logsBlob,
       networkLogs: networkLogsBlob,
+      video: this.recording ? this.recording.blob : null,
+      usage: this._usage(!!deferred),
       context: {
         pageUrl: window.location.href,
         userAgent: navigator.userAgent,
@@ -1198,9 +1366,6 @@ class CommentCard {
     console.log('[Tapko Queue] Feedback queued successfully:', queueId);
     console.log(`[Tapko Timing] Submit to queued: ${(performance.now() - submitStart).toFixed(0)}ms (screenshot wait ${captureMs.toFixed(0)}ms, ${captureOutcome})`);
 
-    // 6. Show success state
-    this._showQueued();
-
     // 8. Trigger success callback
     if (this.onSuccess) {
       setTimeout(() => this.onSuccess(), 1000); // Small delay to show success UI
@@ -1214,16 +1379,17 @@ class CommentCard {
       hasEmoji: !!this.selectedEmoji,
       hasScreenshot: !!this.screenshot || !!deferred,
       hasDrawing: !!this.drawingData,
-      hasRecording: this.recordingManager.hasRecording(),
+      hasRecording: !!this.recording,
       targetTag: this.target.tagName,
       commentLength: text.length,
       wasQueued: true
     });
 
-    // 8. Close card after brief confirmation display
-    setTimeout(() => {
-      this.close(true);
-    }, 1500);
+    // 6. Queued bubble (card is hidden; kept so the escaped text render stays covered)
+    this._showQueued();
+
+    // 8. Close now: the real pin is already created by queue:added
+    this.close(true);
 
     // 9. Trigger queue processing (async, non-blocking)
     setTimeout(() => {
@@ -1344,7 +1510,7 @@ class CommentCard {
 
     // 0. Auto-capture screenshot if not already present
     const screenshotStart = performance.now();
-    if (!this.screenshot) {
+    if (!this.screenshot && !this._recordingReplacesCapture()) {
       await this._captureScreenshot(textarea);
     }
     const screenshotEnd = performance.now();
@@ -1382,6 +1548,11 @@ class CommentCard {
     const networkLogsBlob = networkLogManager.getNetworkLogsAsJsonBlob();
     const networkLogsFileName = `${Date.now()}-${Math.random().toString(36).substring(7)}-network.txt`;
     assets.networkLogs = { blob: networkLogsBlob, fileName: networkLogsFileName, type: 'text/plain', folder: 'logs' };
+
+    // 1d. Screen recording
+    if (this.recording) {
+      assets.video = { blob: this.recording.blob, fileName: `${Date.now()}-${Math.random().toString(36).substring(7)}.webm`, type: 'video/webm', folder: 'recordings' };
+    }
 
     const prepareEnd = performance.now();
     console.log(`[Tapko Timing] Asset preparation: ${(prepareEnd - prepareStart).toFixed(2)}ms`);
@@ -1444,6 +1615,7 @@ class CommentCard {
       title: this._generateFeedbackTitle(text),
       description: text, // raw; every render path escapes (PinManager, QueueViewerModal, _showQueued)
       assets: uploadedAssets,
+      usage: this._usage(),
       context: {
         pageUrl: window.location.href,
         userAgent: navigator.userAgent,
@@ -1481,7 +1653,7 @@ class CommentCard {
       hasEmoji: !!this.selectedEmoji,
       hasScreenshot: !!this.screenshot,
       hasDrawing: !!this.drawingData,
-      hasRecording: this.recordingManager.hasRecording(),
+      hasRecording: !!this.recording,
       targetTag: this.target.tagName,
       commentLength: text.length,
       wasQueued: false
@@ -1564,6 +1736,15 @@ class CommentCard {
       overlay.pinY = this.coordinates.y;
     }
 
+    // Card hidden after submit: use the geometry/text frozen at submit time,
+    // positioned relative to the live pin (it may have scrolled into view since).
+    const sub = this._submittedCard;
+    if (sub && this.card && this.card.style.display === 'none') {
+      overlay.cardRect = { left: overlay.pinX + sub.dx, top: overlay.pinY + sub.dy, width: sub.width, height: sub.height };
+      overlay.cardText = sub.text;
+      return overlay;
+    }
+
     // Card bounding rect
     if (this.card) {
       const r = this.card.getBoundingClientRect();
@@ -1577,10 +1758,40 @@ class CommentCard {
     return overlay;
   }
 
+  /** Freeze card size/text and its offset from the pin, before the card is hidden. */
+  _snapshotCard() {
+    const o = this._buildWidgetOverlay();
+    if (!o.cardRect) return null;
+    return {
+      dx: o.cardRect.left - o.pinX,
+      dy: o.cardRect.top - o.pinY,
+      width: o.cardRect.width,
+      height: o.cardRect.height,
+      text: o.cardText
+    };
+  }
+
   /**
    * Capture screenshot helper
    */
-  async _captureScreenshot(textarea) {
+  /**
+   * True when a queued submit will take the blocking DOM capture with the pin
+   * already in view, so the page can be snapshotted at the moment of Submit.
+   */
+  _domCaptureAtSubmit(widgetOverlay) {
+    if (widgetOverlay || this.screenshot || this.screenshotProvider || !CONFIG.API.rendererUrl) return false;
+    // Local mode at DPR 1 tries getDisplayMedia first; a DOM snapshot would be wasted work.
+    if (this.screenshotMode === 'local' && (window.devicePixelRatio || 1) <= 1) return false;
+    return this._isPinVisible();
+  }
+
+  /**
+   * @param {HTMLTextAreaElement} textarea
+   * @param {?{snapshot: Promise, widgetOverlay: Object}} [atSubmit] - DOM
+   *   snapshot and overlay geometry taken at the moment of Submit; used
+   *   instead of re-reading the page after the waits below.
+   */
+  async _captureScreenshot(textarea, atSubmit = null) {
     this._showLoading('Capturing screenshot...');
 
     // First, scroll pin to center if it's not visible
@@ -1620,7 +1831,7 @@ class CommentCard {
     // Snapshot pin and card positions BEFORE the shadow host is hidden by captureViewportScreenshot.
     // These are passed as widgetOverlay so the canvas compositing step can paint them on top
     // of the captured frame without ever re-showing the shadow host (which caused GPU crashes).
-    const widgetOverlay = this._buildWidgetOverlay();
+    const widgetOverlay = atSubmit ? atSubmit.widgetOverlay : this._buildWidgetOverlay();
 
     await new Promise(resolve => requestAnimationFrame(resolve));
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -1631,7 +1842,8 @@ class CommentCard {
         keepWidgetVisible: false,
         widgetOverlay,
         renderMode: this.renderMode,
-        screenshotMode: this.screenshotMode
+        screenshotMode: this.screenshotMode,
+        ...(atSubmit ? { snapshot: atSubmit.snapshot } : {})
       });
 
       if (screenshotData) {
@@ -1727,8 +1939,28 @@ class CommentCard {
   /**
    * Generate a feedback title from the text content
    */
+  /**
+   * A local capture would open a second getDisplayMedia prompt right after
+   * the recording; the recording already shows the page, so skip it then.
+   */
+  _recordingReplacesCapture() {
+    return !!this.recording && (this.screenshotMode === 'local' || !CONFIG.API.rendererUrl);
+  }
+
+  /**
+   * What this feedback used. Sent to the backend for a GA4 usage event only;
+   * the backend does not store it on the feedback record.
+   */
+  _usage(hasDeferredScreenshot = false) {
+    return {
+      hasAnnotation: !!(this.annotationData && this.annotationData.paths && this.annotationData.paths.length > 0),
+      hasRecording: !!this.recording,
+      hasScreenshot: !!this.screenshot || !!this.screenshotDataURL || hasDeferredScreenshot
+    };
+  }
+
   _generateFeedbackTitle(text) {
-    if (!text) return 'Drawing feedback';
+    if (!text) return this.recording ? 'Screen recording' : 'Drawing feedback';
 
     // Use first 50 characters as title
     const title = text.substring(0, 50);
@@ -1813,6 +2045,11 @@ class CommentCard {
    * @param {boolean} wasSubmitted - Whether the card was closed after a successful submit
    */
   close(wasSubmitted = false) {
+    this._closeRecordingPreview();
+    if (this._onRecordingEnded) {
+      window.removeEventListener(CONFIG.EVENTS.RECORDING_ENDED, this._onRecordingEnded);
+      this._onRecordingEnded = null;
+    }
     // Stop recording if active
     if (this.recordingManager && this.recordingManager.isRecording) {
       this.recordingManager.cancelRecording();
