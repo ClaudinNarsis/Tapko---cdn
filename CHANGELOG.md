@@ -12,6 +12,7 @@ All notable changes to Tapko CDN Widget are documented here.
 - The comment card closes the moment you press Submit, and the pin shows a saving ring while the screenshot and upload finish
 - Draw and Record screen are now two equal labelled buttons under the text box (Draw has a scribble icon), and the mic is on by default with no separate toggle
 - While recording, the comment card collapses to a small pill at the top right with a timer and a Stop button, so the page stays visible. It keeps recording across client-side page changes
+- Once a recording is attached, the Draw button hides and a prominent "Recording attached" box with the duration and a remove button takes its place
 
 ### Fixed
 - Pages whose 3D or WebGL scene only redraws on scroll (react-three-fiber on-demand rendering) no longer submit a blank canvas in screenshots
