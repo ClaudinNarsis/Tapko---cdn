@@ -68,6 +68,25 @@ describe('CommentCard — non-blocking submit', () => {
     document.body.innerHTML = '';
   });
 
+  it('blocking capture after the card hides still paints the typed text and card rect', async () => {
+    rendererState.url = ''; // no pre-capture: blocking path rebuilds the overlay after the card is hidden
+    const card = makeCard();
+    const ta = card.card.querySelector('textarea');
+    ta.value = 'rapid comment';
+    // like a real browser: a display:none card measures 0x0
+    card.card.getBoundingClientRect = () => card.card.style.display === 'none'
+      ? { left: 0, top: 0, width: 0, height: 0 }
+      : { left: 50, top: 60, width: 200, height: 100 };
+    card.pinMarker = { getBoundingClientRect: () => ({ left: 4, top: 4, width: 12, height: 12 }), classList: { add() {}, remove() {} } };
+    card._scrollPinToCenter = async () => {};
+    const done = card._submitQueued('rapid comment', ta);
+    await vi.advanceTimersByTimeAsync(500);
+    await done;
+    const opts = captureScreenshot.mock.calls[0][0];
+    expect(opts.widgetOverlay.cardText).toBe('rapid comment');
+    expect(opts.widgetOverlay.cardRect).toEqual({ left: 50, top: 60, width: 200, height: 100 });
+  });
+
   it('starts the pre-capture ~1s after open and not before', async () => {
     renderURLImage.mockResolvedValue('data:image/webp;base64,AA');
     makeCard();
