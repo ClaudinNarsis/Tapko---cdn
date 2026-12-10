@@ -476,7 +476,25 @@ class CommentCard {
     const rm = this.recordingManager;
     const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
-    if (rm.isRecording) {
+    if (rm.isRecording && rm.isPaused) {
+      // The capture ended (page left). Resume continues into the same recording.
+      row.innerHTML = `<span class="${p}rec-dot ${p}rec-dot-paused" aria-hidden="true"></span>
+        <span class="${p}rec-title">Recording paused</span>
+        <span class="${p}rec-time" aria-live="polite">${fmt(rm.getRemainingSeconds())} left</span>
+        <button type="button" class="${p}pill-btn ${p}pill-primary" data-action="resume">Resume</button>
+        <button type="button" class="${p}pill-btn" data-action="restart">Restart</button>
+        <button type="button" class="${p}pill-btn" data-action="finish">Stop</button>`;
+      const act = (name) => row.querySelector(`[data-action="${name}"]`);
+      act('resume').addEventListener('click', async () => {
+        await rm.resume();
+        if (this.card) this._renderRecordRow();
+      });
+      act('restart').addEventListener('click', async () => {
+        try { await rm.restartRecording(); } catch (error) { this._showError(error.message); }
+        if (this.card) this._renderRecordRow();
+      });
+      act('finish').addEventListener('click', () => rm.stopRecording());
+    } else if (rm.isRecording) {
       row.innerHTML = `<span class="${p}rec-dot" aria-hidden="true"></span>
         <span class="${p}rec-time" aria-live="polite">${fmt(rm.getRemainingSeconds())}</span>
         <button type="button" class="${p}btn-record ${p}recording" aria-label="Stop recording"><span class="${p}stop-square" aria-hidden="true"></span>Stop</button>`;
@@ -510,20 +528,20 @@ class CommentCard {
   async _startRecording(withMic) {
     const rm = this.recordingManager;
     rm.onTick = (remaining) => {
-      const time = this.card.querySelector(`.${CONFIG.CLASS_PREFIX}rec-time`);
+      const time = this.card && this.card.querySelector(`.${CONFIG.CLASS_PREFIX}rec-time`);
       if (time) time.textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
     };
+    rm.onPause = () => { if (this.card) this._renderRecordRow(); };
     rm.onStop = (result) => {
       this.recording = result;
       this._renderRecordRow();
     };
     // Redraw the row on every end, including ones that hand over no recording
     // (capture ended by leaving the page), so it never keeps saying "recording".
-    const onEnded = () => {
-      window.removeEventListener(CONFIG.EVENTS.RECORDING_ENDED, onEnded);
-      if (this.card) this._renderRecordRow();
-    };
-    window.addEventListener(CONFIG.EVENTS.RECORDING_ENDED, onEnded);
+    if (!this._onRecordingEnded) {
+      this._onRecordingEnded = () => { if (this.card) this._renderRecordRow(); };
+      window.addEventListener(CONFIG.EVENTS.RECORDING_ENDED, this._onRecordingEnded);
+    }
     debugLogger.logUserAction('comment-card-record-click', { withMic });
     try {
       if (await rm.startRecording({ withMic })) this._renderRecordRow();
@@ -1930,6 +1948,10 @@ class CommentCard {
    * @param {boolean} wasSubmitted - Whether the card was closed after a successful submit
    */
   close(wasSubmitted = false) {
+    if (this._onRecordingEnded) {
+      window.removeEventListener(CONFIG.EVENTS.RECORDING_ENDED, this._onRecordingEnded);
+      this._onRecordingEnded = null;
+    }
     // Stop recording if active
     if (this.recordingManager && this.recordingManager.isRecording) {
       this.recordingManager.cancelRecording();

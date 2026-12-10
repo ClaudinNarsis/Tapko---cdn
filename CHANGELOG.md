@@ -13,7 +13,7 @@ All notable changes to Tapko CDN Widget are documented here.
 - Draw and Record screen are now two equal labelled buttons under the text box (Draw has a scribble icon), and the mic is on by default with no separate toggle
 - While recording, the comment card collapses to a small pill at the top right with a timer and a Stop button, so the page stays visible. It keeps recording across client-side page changes
 - While recording, the page is usable: clicks, forms and checkboxes go to the page instead of starting a new comment (which used to cancel the recording). Esc stops the recording and keeps it
-- Leaving the page while recording (for example a button that navigates) now stops the recording and keeps what was captured. Coming back with Back no longer shows a recording that isn't running
+- Leaving the page while recording (for example a button that navigates) pauses the recording. Coming back with Back shows "Recording paused" with Resume, Restart and Stop. Resume continues into the same video with a fresh screen share; Restart starts over; Stop keeps what was captured. Time away is not recorded and does not count toward the 60 s limit
 - Once a recording is attached, the Draw button hides and a prominent "Recording attached" box with the duration and a remove button takes its place
 
 ### Fixed

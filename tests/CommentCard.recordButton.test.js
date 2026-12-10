@@ -55,14 +55,31 @@ describe('CommentCard — Record button', () => {
     expect(card.card.classList.contains(mini)).toBe(false);
   });
 
-  it('redraws the row when a recording ends without handing over a result', async () => {
-    const stream = { getTracks: () => [], getVideoTracks: () => [{ addEventListener: vi.fn(), stop: vi.fn() }], getAudioTracks: () => [] };
-    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getDisplayMedia: vi.fn().mockResolvedValue(stream), getUserMedia: vi.fn() } });
+  // A recorder + capture + canvas that jsdom lacks, so a real RecordingManager can run.
+  function stubRecording() {
+    const getDisplayMedia = vi.fn(async () => {
+      const track = { addEventListener: vi.fn(), stop: vi.fn(), readyState: 'live' };
+      return { getTracks: () => [track], getVideoTracks: () => [track], getAudioTracks: () => [] };
+    });
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getDisplayMedia, getUserMedia: vi.fn() } });
     vi.stubGlobal('MediaStream', class {});
     vi.stubGlobal('MediaRecorder', class {
       static isTypeSupported() { return true; }
-      addEventListener() {} start() {} stop() {}
+      constructor() { this.state = 'inactive'; }
+      addEventListener() {}
+      start() { this.state = 'recording'; }
+      pause() { this.state = 'paused'; }
+      resume() { this.state = 'recording'; }
+      stop() { this.state = 'inactive'; }
     });
+    HTMLCanvasElement.prototype.getContext = () => ({ fillRect() {}, drawImage() {} });
+    HTMLCanvasElement.prototype.captureStream = () => ({ getVideoTracks: () => [{}] });
+    HTMLMediaElement.prototype.play = () => Promise.resolve();
+    return getDisplayMedia;
+  }
+
+  it('redraws the row when a recording ends without handing over a result', async () => {
+    stubRecording();
     const card = makeCard();
     await card._startRecording(false);
     expect(card.card.classList.contains(`${CONFIG.CLASS_PREFIX}record-mini`)).toBe(true);
@@ -71,5 +88,36 @@ describe('CommentCard — Record button', () => {
     window.dispatchEvent(new CustomEvent(CONFIG.EVENTS.RECORDING_ENDED));
     expect(card.card.classList.contains(`${CONFIG.CLASS_PREFIX}record-mini`)).toBe(false);
     expect(recordBtn(card).textContent).toBe('Record screen');
+  });
+
+  it('shows "Recording paused" with Resume, Restart and Stop when the page is left, and Resume continues', async () => {
+    const getDisplayMedia = stubRecording();
+    const card = makeCard();
+    await card._startRecording(false);
+    window.dispatchEvent(new Event('pagehide'));
+
+    const row = card.card.querySelector(`.${CONFIG.CLASS_PREFIX}record-row`);
+    expect(row.textContent).toContain('Recording paused');
+    expect([...row.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Resume', 'Restart', 'Stop']);
+    expect(card.card.classList.contains(`${CONFIG.CLASS_PREFIX}record-mini`)).toBe(true);
+
+    row.querySelector('[data-action="resume"]').click();
+    await vi.waitFor(() => expect(card.recordingManager.isPaused).toBe(false));
+    expect(getDisplayMedia).toHaveBeenCalledTimes(2);
+    expect(row.textContent).not.toContain('Recording paused');
+    expect(row.querySelector(`.${CONFIG.CLASS_PREFIX}btn-record`).getAttribute('aria-label')).toBe('Stop recording');
+    card.recordingManager.cancelRecording();
+  });
+
+  it('Restart from the paused state starts a fresh recording', async () => {
+    const getDisplayMedia = stubRecording();
+    const card = makeCard();
+    await card._startRecording(false);
+    window.dispatchEvent(new Event('pagehide'));
+    card.card.querySelector('[data-action="restart"]').click();
+    await vi.waitFor(() => expect(card.recordingManager.isRecording).toBe(true));
+    expect(getDisplayMedia).toHaveBeenCalledTimes(2);
+    expect(card.recordingManager.isPaused).toBe(false);
+    card.recordingManager.cancelRecording();
   });
 });
