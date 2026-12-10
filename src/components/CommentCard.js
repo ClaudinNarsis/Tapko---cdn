@@ -29,6 +29,7 @@ import {
   _snapshotDOM
 } from '../utils/screenshot.js';
 import { toAnchorCoords } from '../utils/anchorCoords.js';
+import { withWebmDuration } from '../utils/webmDuration.js';
 
 // Scribble (squiggle) icon for the Draw button, record dot for Record.
 const SCRIBBLE_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c3-7 5-7 7-3s4 4 6-3 3-6 5-3"/></svg>';
@@ -599,8 +600,12 @@ class CommentCard {
       if (time) time.textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
     };
     rm.onPause = () => { if (this.card) this._renderRecordRow(); };
-    rm.onStop = (result) => {
-      this.recording = result;
+    rm.onStop = async (result) => {
+      // Give the webm a real duration (MediaRecorder leaves it out), so the preview,
+      // the dashboard and downloads all know the length without seek tricks.
+      const blob = await withWebmDuration(result.blob, result.duration);
+      if (!this.card) return; // card closed while this ran
+      this.recording = { ...result, blob, size: blob.size };
       this._renderRecordRow();
     };
     // Redraw the row on every end, including ones that hand over no recording
