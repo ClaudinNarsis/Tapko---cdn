@@ -18,7 +18,7 @@ All notable changes to Tapko CDN Widget are documented here.
 - Clicking the attached recording plays it in a centred preview over a dimmed page, half the screen wide and tall, with a close button. Esc, the backdrop and the close button all close it
 
 ### Fixed
-- Recording preview: audio no longer cuts out on the first play. Playback now starts after the seek-bar duration fix finishes instead of racing it
+- Recording preview: recordings now get their real length written into the file when you stop (the browser leaves it out), so the preview no longer has to jump to the end and back to find the length, which could interfere with first-play audio. Playback starts after that, not during it. The saved video also shows its length everywhere
 - Pages whose 3D or WebGL scene only redraws on scroll (react-three-fiber on-demand rendering) no longer submit a blank canvas in screenshots
 - Screenshots keep their styling on heavy pages. Stylesheets are inlined first with their own time budget, so images and fonts can no longer use it up and leave the page unstyled
 - One flat-colour server render (for example a preloader still on screen) no longer switches every later comment on that page to in-page capture. It takes two in a row
