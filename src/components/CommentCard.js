@@ -33,6 +33,7 @@ import { toAnchorCoords } from '../utils/anchorCoords.js';
 // Scribble (squiggle) icon for the Draw button, record dot for Record.
 const SCRIBBLE_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c3-7 5-7 7-3s4 4 6-3 3-6 5-3"/></svg>';
 const RECORD_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/></svg>';
+const PLAY_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
 const drawButtonInner = (hasDrawing) => `${SCRIBBLE_ICON}${hasDrawing ? 'Edit drawing' : 'Draw'}`;
 import {
   createElement,
@@ -481,8 +482,11 @@ class CommentCard {
         <button type="button" class="${p}btn-record ${p}recording" aria-label="Stop recording"><span class="${p}stop-square" aria-hidden="true"></span>Stop</button>`;
       row.querySelector('button').addEventListener('click', () => rm.stopRecording());
     } else if (this.recording) {
-      row.innerHTML = `<span class="${p}record-attached">Recording attached (${fmt(Math.round(this.recording.duration / 1000))})</span>
-        <button type="button" class="${p}remove-recording" title="Remove recording" aria-label="Remove recording">✕</button>`;
+      row.innerHTML = `<div class="${p}record-attached-box">
+          <span class="${p}record-attached-icon" aria-hidden="true">${PLAY_ICON}</span>
+          <span class="${p}record-attached"><b class="${p}record-attached-title">Recording attached</b><span class="${p}record-attached-time">${fmt(Math.round(this.recording.duration / 1000))}</span></span>
+          <button type="button" class="${p}remove-recording" title="Remove recording" aria-label="Remove recording">✕</button>
+        </div>`;
       row.querySelector('button').addEventListener('click', () => {
         this.recording = null;
         this._renderRecordRow();

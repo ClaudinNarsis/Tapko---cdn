@@ -35,7 +35,10 @@ describe('CommentCard — Record button', () => {
     expect(recordBtn(card).textContent).toBe('Record screen');
     card.recording = { blob: new Blob(['x']), duration: 42000 };
     card._renderBubbleContent();
-    expect(card.card.querySelector(`.${CONFIG.CLASS_PREFIX}record-attached`).textContent).toBe('Recording attached (0:42)');
+    const attached = card.card.querySelector(`.${CONFIG.CLASS_PREFIX}record-attached`);
+    expect(attached.querySelector(`.${CONFIG.CLASS_PREFIX}record-attached-title`).textContent).toBe('Recording attached');
+    expect(attached.querySelector(`.${CONFIG.CLASS_PREFIX}record-attached-time`).textContent).toBe('0:42');
+    expect(card.card.querySelector(`.${CONFIG.CLASS_PREFIX}attach-row`).classList.contains(`${CONFIG.CLASS_PREFIX}has-recording`)).toBe(true);
   });
 
   it('collapses to the mini bar while recording and restores after stop', () => {
