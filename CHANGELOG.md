@@ -6,6 +6,7 @@ All notable changes to Tapko CDN Widget are documented here.
 
 ### Added
 - Screen recording: a Record button in the comment card records the current tab, optionally with the mic, for up to 60 s with a countdown. A recording-only comment can be submitted. The button is hidden in browsers that can't record (for example iOS)
+- Each submit now sends a small `usage` object (`hasAnnotation`, `hasRecording`, `hasScreenshot`) so the backend can record a GA4 usage event. It is not stored on the feedback
 
 ### Changed
 - The comment card closes the moment you press Submit, and the pin shows a saving ring while the screenshot and upload finish

@@ -1243,6 +1243,7 @@ class CommentCard {
       logs: logsBlob,
       networkLogs: networkLogsBlob,
       video: this.recording ? this.recording.blob : null,
+      usage: this._usage(!!deferred),
       context: {
         pageUrl: window.location.href,
         userAgent: navigator.userAgent,
@@ -1524,6 +1525,7 @@ class CommentCard {
       title: this._generateFeedbackTitle(text),
       description: text, // raw; every render path escapes (PinManager, QueueViewerModal, _showQueued)
       assets: uploadedAssets,
+      usage: this._usage(),
       context: {
         pageUrl: window.location.href,
         userAgent: navigator.userAgent,
@@ -1831,6 +1833,18 @@ class CommentCard {
    */
   _recordingReplacesCapture() {
     return !!this.recording && (this.screenshotMode === 'local' || !CONFIG.API.rendererUrl);
+  }
+
+  /**
+   * What this feedback used. Sent to the backend for a GA4 usage event only;
+   * the backend does not store it on the feedback record.
+   */
+  _usage(hasDeferredScreenshot = false) {
+    return {
+      hasAnnotation: !!(this.annotationData && this.annotationData.paths && this.annotationData.paths.length > 0),
+      hasRecording: !!this.recording,
+      hasScreenshot: !!this.screenshot || !!this.screenshotDataURL || hasDeferredScreenshot
+    };
   }
 
   _generateFeedbackTitle(text) {
