@@ -15,6 +15,7 @@ All notable changes to Tapko CDN Widget are documented here.
 - While recording, the page is usable: clicks, forms and checkboxes go to the page instead of starting a new comment (which used to cancel the recording). Esc stops the recording and keeps it
 - Leaving the page while recording (for example a button that navigates) pauses the recording. Coming back with Back shows a "Recording paused" banner at the bottom centre of the screen with Resume, Restart and Stop. Resume continues into the same video with a fresh screen share; Restart starts over; Stop keeps what was captured. Time away is not recorded and does not count toward the 60 s limit
 - Once a recording is attached, the Draw button hides and a prominent "Recording attached" box with the duration and a remove button takes its place
+- Clicking the attached recording plays it in a centred preview over a dimmed page, half the screen wide and tall, with a close button. Esc, the backdrop and the close button all close it
 
 ### Fixed
 - Pages whose 3D or WebGL scene only redraws on scroll (react-three-fiber on-demand rendering) no longer submit a blank canvas in screenshots

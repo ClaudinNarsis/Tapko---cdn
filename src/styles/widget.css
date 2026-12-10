@@ -1224,6 +1224,70 @@
   background: #eef2ff;
 }
 
+.dtc-record-attached-box {
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.dtc-record-attached-box:hover,
+.dtc-record-attached-box:focus-visible {
+  background: #e0e7ff;
+  border-color: #818cf8;
+  outline: none;
+}
+
+/* Recording preview: half the screen, centred, over a dimmed page. */
+.dtc-recording-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483647;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.6);
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+.dtc-recording-preview-frame {
+  position: relative;
+  width: 50vw;
+  height: 50vh;
+  min-width: min(320px, 92vw);
+  min-height: min(200px, 60vh);
+  background: #000;
+  border-radius: 12px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.5);
+}
+
+.dtc-recording-preview-frame video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: 12px;
+}
+
+.dtc-recording-preview-close {
+  position: absolute;
+  top: -14px;
+  right: -14px;
+  z-index: 1;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 50%;
+  background: #ffffff;
+  color: #111827;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.dtc-recording-preview-close:hover {
+  background: #f3f4f6;
+}
+
 .dtc-record-attached-icon {
   flex: none;
   width: 36px;
