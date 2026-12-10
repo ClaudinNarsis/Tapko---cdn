@@ -151,6 +151,33 @@ describe('CommentCard — Record button', () => {
       expect(overlay().querySelector(`.${p}recording-preview-close`)).not.toBeNull();
     });
 
+    it('does not autoplay; plays only after the duration seek hack has settled', () => {
+      const card = attachedCard();
+      const play = vi.fn(() => Promise.resolve());
+      HTMLMediaElement.prototype.play = play;
+      box(card).click();
+      const video = overlay().querySelector('video');
+      expect(video.hasAttribute('autoplay')).toBe(false);
+      Object.defineProperty(video, 'duration', { value: Infinity, configurable: true });
+      video.dispatchEvent(new Event('loadedmetadata'));
+      expect(play).not.toHaveBeenCalled();
+      video.dispatchEvent(new Event('durationchange'));
+      expect(play).not.toHaveBeenCalled();
+      video.dispatchEvent(new Event('seeked'));
+      expect(play).toHaveBeenCalledTimes(1);
+    });
+
+    it('plays right away when the duration is already known', () => {
+      const card = attachedCard();
+      const play = vi.fn(() => Promise.resolve());
+      HTMLMediaElement.prototype.play = play;
+      box(card).click();
+      const video = overlay().querySelector('video');
+      Object.defineProperty(video, 'duration', { value: 12, configurable: true });
+      video.dispatchEvent(new Event('loadedmetadata'));
+      expect(play).toHaveBeenCalledTimes(1);
+    });
+
     it('closes from the close button, the backdrop and Esc, releasing the blob URL, and keeps the recording', () => {
       const card = attachedCard();
       box(card).click();

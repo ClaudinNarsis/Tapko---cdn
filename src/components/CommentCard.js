@@ -547,15 +547,23 @@ class CommentCard {
     overlay.setAttribute('aria-label', 'Recording preview');
     overlay.innerHTML = `<div class="${p}recording-preview-frame">
         <button type="button" class="${p}recording-preview-close" aria-label="Close preview">✕</button>
-        <video controls autoplay playsinline></video>
+        <video controls playsinline></video>
       </div>`;
     const video = overlay.querySelector('video');
     video.src = url;
+    // Start playback only once metadata is settled. Autoplaying while the duration seek below
+    // is in flight can leave the audio renderer broken (audio drops out on the first play).
+    const play = () => video.play().catch(() => {});
     video.addEventListener('loadedmetadata', () => {
       // MediaRecorder webm has no duration header: seek to the end once so the seek bar works.
       if (video.duration === Infinity) {
+        video.addEventListener('durationchange', () => {
+          video.addEventListener('seeked', play, { once: true });
+          video.currentTime = 0;
+        }, { once: true });
         video.currentTime = 1e101;
-        video.addEventListener('durationchange', () => { video.currentTime = 0; }, { once: true });
+      } else {
+        play();
       }
     });
     overlay.addEventListener('click', (e) => { if (e.target === overlay) this._closeRecordingPreview(); });
