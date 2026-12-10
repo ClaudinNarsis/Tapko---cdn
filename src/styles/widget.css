@@ -1176,6 +1176,20 @@
   margin-top: 12px;
 }
 
+.dtc-powered-by {
+  display: block;
+  margin-top: 8px;
+  font-size: 11px;
+  text-align: right;
+  color: #9ca3af;
+  text-decoration: none;
+}
+
+.dtc-powered-by:hover {
+  color: #6b7280;
+  text-decoration: underline;
+}
+
 .dtc-btn-cancel,
 .dtc-btn-draw,
 .dtc-btn-submit {
