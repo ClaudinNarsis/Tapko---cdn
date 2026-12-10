@@ -100,11 +100,13 @@ describe('CommentCard — Record button', () => {
     expect(row.textContent).toContain('Recording paused');
     expect([...row.querySelectorAll('button')].map(b => b.textContent)).toEqual(['Resume', 'Restart', 'Stop']);
     expect(card.card.classList.contains(`${CONFIG.CLASS_PREFIX}record-mini`)).toBe(true);
+    expect(card.card.classList.contains(`${CONFIG.CLASS_PREFIX}record-paused`)).toBe(true);
 
     row.querySelector('[data-action="resume"]').click();
     await vi.waitFor(() => expect(card.recordingManager.isPaused).toBe(false));
     expect(getDisplayMedia).toHaveBeenCalledTimes(2);
     expect(row.textContent).not.toContain('Recording paused');
+    expect(card.card.classList.contains(`${CONFIG.CLASS_PREFIX}record-paused`)).toBe(false);
     expect(row.querySelector(`.${CONFIG.CLASS_PREFIX}btn-record`).getAttribute('aria-label')).toBe('Stop recording');
     card.recordingManager.cancelRecording();
   });

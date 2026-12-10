@@ -518,6 +518,7 @@ class CommentCard {
     // While recording the card shrinks to a fixed top-right bar (Stop + timer).
     // The rest of the card stays in the DOM, hidden, so typed text survives.
     this.card.classList.toggle(`${p}record-mini`, rm.isRecording);
+    this.card.classList.toggle(`${p}record-paused`, rm.isRecording && rm.isPaused);
     row.parentElement.classList.toggle(`${p}has-recording`, !!this.recording && !rm.isRecording);
 
     // Draw starts its own capture; never run both at once.
