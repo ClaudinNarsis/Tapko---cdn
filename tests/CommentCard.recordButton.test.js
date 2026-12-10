@@ -37,7 +37,7 @@ describe('CommentCard — Record button', () => {
     card._renderBubbleContent();
     const attached = card.card.querySelector(`.${CONFIG.CLASS_PREFIX}record-attached`);
     expect(attached.querySelector(`.${CONFIG.CLASS_PREFIX}record-attached-title`).textContent).toBe('Recording attached');
-    expect(attached.querySelector(`.${CONFIG.CLASS_PREFIX}record-attached-time`).textContent).toBe('0:42');
+    expect(attached.querySelector(`.${CONFIG.CLASS_PREFIX}record-attached-time`).textContent).toContain('0:42');
     expect(card.card.querySelector(`.${CONFIG.CLASS_PREFIX}attach-row`).classList.contains(`${CONFIG.CLASS_PREFIX}has-recording`)).toBe(true);
   });
 
@@ -121,5 +121,75 @@ describe('CommentCard — Record button', () => {
     expect(getDisplayMedia).toHaveBeenCalledTimes(2);
     expect(card.recordingManager.isPaused).toBe(false);
     card.recordingManager.cancelRecording();
+  });
+
+  describe('recording preview', () => {
+    const p = CONFIG.CLASS_PREFIX;
+    let current;
+    afterEach(() => { if (current && current.card) current.close(); current = null; });
+    const attachedCard = () => {
+      vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getDisplayMedia: vi.fn() } });
+      vi.stubGlobal('MediaRecorder', { isTypeSupported: (type) => type === 'video/webm' });
+      URL.createObjectURL = vi.fn(() => 'blob:preview');
+      URL.revokeObjectURL = vi.fn();
+      HTMLMediaElement.prototype.pause = () => {};
+      const card = makeCard();
+      card.recording = { blob: new Blob(['x']), duration: 42000 };
+      card._renderRecordRow();
+      current = card;
+      return card;
+    };
+    const overlay = () => document.body.querySelector(`.${p}recording-preview`);
+    const box = (card) => card.card.querySelector(`.${p}record-attached-box`);
+
+    it('opens a centred player with a close button when the attached box is clicked', () => {
+      const card = attachedCard();
+      expect(overlay()).toBeNull();
+      box(card).click();
+      expect(overlay()).not.toBeNull();
+      expect(overlay().querySelector('video').getAttribute('src')).toBe('blob:preview');
+      expect(overlay().querySelector(`.${p}recording-preview-close`)).not.toBeNull();
+    });
+
+    it('closes from the close button, the backdrop and Esc, releasing the blob URL, and keeps the recording', () => {
+      const card = attachedCard();
+      box(card).click();
+      overlay().querySelector(`.${p}recording-preview-close`).click();
+      expect(overlay()).toBeNull();
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview');
+
+      box(card).click();
+      overlay().click(); // backdrop
+      expect(overlay()).toBeNull();
+
+      box(card).click();
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(overlay()).toBeNull();
+      expect(card.recording).not.toBeNull();
+    });
+
+    it('Esc closes only the preview, not the widget behind it', () => {
+      const card = attachedCard();
+      const widgetEsc = vi.fn();
+      document.addEventListener('keydown', widgetEsc);
+      box(card).click();
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(widgetEsc).not.toHaveBeenCalled();
+      document.removeEventListener('keydown', widgetEsc);
+    });
+
+    it('removing the recording with the ✕ does not open the preview', () => {
+      const card = attachedCard();
+      card.card.querySelector(`.${p}remove-recording`).click();
+      expect(overlay()).toBeNull();
+      expect(card.recording).toBeNull();
+    });
+
+    it('closes the preview when the card closes', () => {
+      const card = attachedCard();
+      box(card).click();
+      card.close();
+      expect(overlay()).toBeNull();
+    });
   });
 });

@@ -500,12 +500,19 @@ class CommentCard {
         <button type="button" class="${p}btn-record ${p}recording" aria-label="Stop recording"><span class="${p}stop-square" aria-hidden="true"></span>Stop</button>`;
       row.querySelector('button').addEventListener('click', () => rm.stopRecording());
     } else if (this.recording) {
-      row.innerHTML = `<div class="${p}record-attached-box">
+      row.innerHTML = `<div class="${p}record-attached-box" role="button" tabindex="0" title="Play recording" aria-label="Play recording preview">
           <span class="${p}record-attached-icon" aria-hidden="true">${PLAY_ICON}</span>
-          <span class="${p}record-attached"><b class="${p}record-attached-title">Recording attached</b><span class="${p}record-attached-time">${fmt(Math.round(this.recording.duration / 1000))}</span></span>
+          <span class="${p}record-attached"><b class="${p}record-attached-title">Recording attached</b><span class="${p}record-attached-time">${fmt(Math.round(this.recording.duration / 1000))} · click to preview</span></span>
           <button type="button" class="${p}remove-recording" title="Remove recording" aria-label="Remove recording">✕</button>
         </div>`;
-      row.querySelector('button').addEventListener('click', () => {
+      const box = row.querySelector(`.${p}record-attached-box`);
+      box.addEventListener('click', () => this._openRecordingPreview());
+      box.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this._openRecordingPreview(); }
+      });
+      row.querySelector('button').addEventListener('click', (e) => {
+        e.stopPropagation(); // the ✕ sits inside the clickable box
+        this._closeRecordingPreview();
         this.recording = null;
         this._renderRecordRow();
       });
@@ -524,6 +531,57 @@ class CommentCard {
     // Draw starts its own capture; never run both at once.
     const drawBtn = this.card.querySelector(`.${p}btn-draw`);
     if (drawBtn) drawBtn.disabled = rm.isRecording;
+  }
+
+  /**
+   * Play the attached recording in a centred overlay (half the screen), with a
+   * close button. Esc closes it first, before the widget's own Esc handling.
+   */
+  _openRecordingPreview() {
+    if (!this.recording || this._recordingPreview) return;
+    const p = CONFIG.CLASS_PREFIX;
+    const url = URL.createObjectURL(this.recording.blob);
+    const overlay = createElement('div', `${p}recording-preview`);
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.setAttribute('aria-label', 'Recording preview');
+    overlay.innerHTML = `<div class="${p}recording-preview-frame">
+        <button type="button" class="${p}recording-preview-close" aria-label="Close preview">✕</button>
+        <video controls autoplay playsinline></video>
+      </div>`;
+    const video = overlay.querySelector('video');
+    video.src = url;
+    video.addEventListener('loadedmetadata', () => {
+      // MediaRecorder webm has no duration header: seek to the end once so the seek bar works.
+      if (video.duration === Infinity) {
+        video.currentTime = 1e101;
+        video.addEventListener('durationchange', () => { video.currentTime = 0; }, { once: true });
+      }
+    });
+    overlay.addEventListener('click', (e) => { if (e.target === overlay) this._closeRecordingPreview(); });
+    overlay.querySelector(`.${p}recording-preview-close`).addEventListener('click', () => this._closeRecordingPreview());
+    // Capture phase on window: runs before the widget's document-level Esc handler.
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return;
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      this._closeRecordingPreview();
+    };
+    window.addEventListener('keydown', onKey, true);
+    this.shadowRoot.appendChild(overlay);
+    this._recordingPreview = { overlay, url, onKey };
+    overlay.querySelector(`.${p}recording-preview-close`).focus();
+  }
+
+  _closeRecordingPreview() {
+    const preview = this._recordingPreview;
+    if (!preview) return;
+    this._recordingPreview = null;
+    window.removeEventListener('keydown', preview.onKey, true);
+    const video = preview.overlay.querySelector('video');
+    if (video) { video.pause(); video.removeAttribute('src'); }
+    preview.overlay.remove();
+    URL.revokeObjectURL(preview.url);
   }
 
   async _startRecording(withMic) {
@@ -1949,6 +2007,7 @@ class CommentCard {
    * @param {boolean} wasSubmitted - Whether the card was closed after a successful submit
    */
   close(wasSubmitted = false) {
+    this._closeRecordingPreview();
     if (this._onRecordingEnded) {
       window.removeEventListener(CONFIG.EVENTS.RECORDING_ENDED, this._onRecordingEnded);
       this._onRecordingEnded = null;
