@@ -1402,6 +1402,49 @@
   width: auto;
 }
 
+/* Paused: a larger banner at the bottom centre, where the choice is hard to miss. */
+.dtc-comment-card-v2.dtc-record-mini.dtc-record-paused {
+  top: auto !important;
+  bottom: 32px !important;
+  right: auto !important;
+  left: 50% !important;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 32px);
+}
+
+.dtc-record-paused .dtc-comment-bubble {
+  max-width: none;
+  padding: 14px 20px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.25);
+}
+
+.dtc-record-paused .dtc-record-row {
+  gap: 14px;
+}
+
+.dtc-record-paused .dtc-rec-dot {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+.dtc-record-paused .dtc-rec-title {
+  font-size: 17px;
+}
+
+.dtc-record-paused .dtc-rec-time {
+  white-space: nowrap;
+  font-size: 15px;
+  font-weight: 500;
+  color: #6b7280;
+}
+
+.dtc-record-paused .dtc-pill-btn {
+  padding: 10px 18px;
+  font-size: 15px;
+}
+
 .dtc-record-mini .dtc-comment-bubble {
   min-width: 0;
   padding: 8px 12px;
