@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { RecordingManager, MAX_DURATION_MS } from '../src/managers/RecordingManager.js';
+import { CONFIG } from '../src/config.js';
 
 // Minimal MediaRecorder / MediaStream fakes: jsdom has neither.
 class FakeRecorder {
@@ -69,5 +70,15 @@ describe('RecordingManager — 60 s hard cap', () => {
   it('returns false when the share picker is cancelled', async () => {
     navigator.mediaDevices.getDisplayMedia.mockRejectedValue(new Error('NotAllowedError'));
     expect(await new RecordingManager().startRecording()).toBe(false);
+  });
+
+  it('announces the end of a recording even when it is cancelled', async () => {
+    const ended = vi.fn();
+    window.addEventListener(CONFIG.EVENTS.RECORDING_ENDED, ended);
+    const rm = new RecordingManager();
+    await rm.startRecording();
+    rm.cancelRecording();
+    expect(ended).toHaveBeenCalledTimes(1);
+    window.removeEventListener(CONFIG.EVENTS.RECORDING_ENDED, ended);
   });
 });

@@ -565,6 +565,16 @@
   animation: none;
 }
 
+/* Recording: clicks go to the page underneath. Tint and pulse stay off so the
+   recording shows the page as it is. */
+.dtc-feedback-overlay.dtc-recording-passthrough {
+  pointer-events: none;
+  cursor: auto;
+  background: transparent;
+  box-shadow: none;
+  animation: none;
+}
+
 .dtc-feedback-overlay.dtc-drawing-mode {
   cursor: crosshair;
   background: rgba(79, 70, 229, 0.06);
