@@ -1192,15 +1192,59 @@
   color: #4b5563;
 }
 
-.dtc-btn-draw {
-  background: #f3f4f6;
-  color: #4b5563;
-  margin-left: auto;
+.dtc-attach-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
 }
 
-.dtc-btn-draw:hover {
-  background: #e5e7eb;
+.dtc-attach-row.dtc-has-recording {
+  flex-wrap: wrap;
+}
+
+.dtc-attach-row.dtc-has-recording > .dtc-btn-draw,
+.dtc-attach-row.dtc-has-recording > .dtc-record-row {
+  flex-basis: 100%;
+}
+
+.dtc-attach-row > .dtc-btn-draw,
+.dtc-attach-row > .dtc-record-row {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Draw + Record screen: two equal, plain, labelled buttons */
+.dtc-attach-row .dtc-btn-draw,
+.dtc-attach-row .dtc-btn-record:not(.dtc-recording) {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  justify-content: flex-start;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #ffffff;
   color: #374151;
+  padding: 10px 8px;
+  font-size: 13px;
+  font-weight: 500;
+  gap: 6px;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.dtc-attach-row .dtc-btn-draw:hover:not(:disabled),
+.dtc-attach-row .dtc-btn-record:not(.dtc-recording):hover {
+  background: #f9fafb;
+}
+
+.dtc-attach-row .dtc-btn-record:not(.dtc-recording) {
+  color: #b91c1c;
+  border-color: #fecaca;
+  background: #fef2f2;
+}
+
+.dtc-attach-row .dtc-btn-record:not(.dtc-recording):hover {
+  background: #fee2e2;
 }
 
 .dtc-btn-draw svg {
@@ -1212,7 +1256,6 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
   font-size: 13px;
   color: #4b5563;
 }
@@ -1235,11 +1278,59 @@
   font-variant-numeric: tabular-nums;
 }
 
-.dtc-record-mic {
-  display: flex;
+.dtc-btn-record.dtc-recording {
+  display: inline-flex;
   align-items: center;
-  gap: 4px;
-  cursor: pointer;
+  gap: 6px;
+}
+
+.dtc-stop-square {
+  width: 10px;
+  height: 10px;
+  background: #ffffff;
+  border-radius: 2px;
+}
+
+.dtc-rec-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #dc2626;
+  animation: dtc-rec-pulse 1.2s ease-in-out infinite;
+}
+
+.dtc-rec-time {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: #111827;
+}
+
+@keyframes dtc-rec-pulse {
+  50% { opacity: 0.3; }
+}
+
+/* Recording: card collapses to a small fixed bar at the top right. */
+.dtc-comment-card-v2.dtc-record-mini {
+  position: fixed !important;
+  top: 16px !important;
+  right: 16px !important;
+  left: auto !important;
+  width: auto;
+}
+
+.dtc-record-mini .dtc-comment-bubble {
+  min-width: 0;
+  padding: 8px 12px;
+  border-radius: 999px;
+}
+
+.dtc-record-mini .dtc-comment-bubble > :not(.dtc-attach-row),
+.dtc-record-mini .dtc-btn-draw {
+  display: none !important;
+}
+
+.dtc-record-mini .dtc-attach-row {
+  margin-top: 0;
 }
 
 .dtc-btn-draw:disabled {
@@ -1248,6 +1339,7 @@
 }
 
 .dtc-btn-submit {
+  margin-left: auto;
   background: #4f46e5;
   color: #ffffff;
   box-shadow: 0 2px 4px rgba(79, 70, 229, 0.2);

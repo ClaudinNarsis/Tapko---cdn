@@ -37,4 +37,18 @@ describe('CommentCard — Record button', () => {
     card._renderBubbleContent();
     expect(card.card.querySelector(`.${CONFIG.CLASS_PREFIX}record-attached`).textContent).toBe('Recording attached (0:42)');
   });
+
+  it('collapses to the mini bar while recording and restores after stop', () => {
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getDisplayMedia: vi.fn() } });
+    vi.stubGlobal('MediaRecorder', { isTypeSupported: (t) => t === 'video/webm' });
+    const card = makeCard();
+    const mini = `${CONFIG.CLASS_PREFIX}record-mini`;
+    card.recordingManager.isRecording = true;
+    card._renderRecordRow();
+    expect(card.card.classList.contains(mini)).toBe(true);
+    expect(card.card.querySelector(`.${CONFIG.CLASS_PREFIX}btn-record`).getAttribute('aria-label')).toBe('Stop recording');
+    card.recordingManager.isRecording = false;
+    card._renderRecordRow();
+    expect(card.card.classList.contains(mini)).toBe(false);
+  });
 });

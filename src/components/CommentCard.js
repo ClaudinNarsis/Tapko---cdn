@@ -29,6 +29,11 @@ import {
   _snapshotDOM
 } from '../utils/screenshot.js';
 import { toAnchorCoords } from '../utils/anchorCoords.js';
+
+// Scribble (squiggle) icon for the Draw button, record dot for Record.
+const SCRIBBLE_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c3-7 5-7 7-3s4 4 6-3 3-6 5-3"/></svg>';
+const RECORD_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/></svg>';
+const drawButtonInner = (hasDrawing) => `${SCRIBBLE_ICON}${hasDrawing ? 'Edit drawing' : 'Draw'}`;
 import {
   createElement,
   removeElement,
@@ -231,18 +236,12 @@ class CommentCard {
           <span class="${CONFIG.CLASS_PREFIX}priority-chip" hidden></span>
           <div class="${CONFIG.CLASS_PREFIX}comment-micro-label">Tip: /high /medium /low sets priority</div>
         </div>
-        ${RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
+        <div class="${CONFIG.CLASS_PREFIX}attach-row">
+          <button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">${drawButtonInner(false)}</button>
+          ${RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
+        </div>
         <div class="${CONFIG.CLASS_PREFIX}comment-actions">
           <button type="button" class="${CONFIG.CLASS_PREFIX}btn-cancel">Cancel</button>
-          <button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">
-            <svg viewBox="0 0 24 24" width="16" height="16">
-              <path d="M12 19l7-7 3 3-7 7-3-3z" fill="none" stroke="currentColor" stroke-width="2"/>
-              <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" fill="none" stroke="currentColor" stroke-width="2"/>
-              <path d="M2 2l7.586 7.586" stroke="currentColor" stroke-width="2"/>
-              <circle cx="11" cy="11" r="2" fill="currentColor"/>
-            </svg>
-            Attach annotations
-          </button>
           <button type="button" class="${CONFIG.CLASS_PREFIX}btn-submit"></button>
         </div>
       </div>
@@ -477,7 +476,9 @@ class CommentCard {
     const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
     if (rm.isRecording) {
-      row.innerHTML = `<button type="button" class="${p}btn-record ${p}recording" aria-live="polite">Stop ${fmt(rm.getRemainingSeconds())}</button>`;
+      row.innerHTML = `<span class="${p}rec-dot" aria-hidden="true"></span>
+        <span class="${p}rec-time" aria-live="polite">${fmt(rm.getRemainingSeconds())}</span>
+        <button type="button" class="${p}btn-record ${p}recording" aria-label="Stop recording"><span class="${p}stop-square" aria-hidden="true"></span>Stop</button>`;
       row.querySelector('button').addEventListener('click', () => rm.stopRecording());
     } else if (this.recording) {
       row.innerHTML = `<span class="${p}record-attached">Recording attached (${fmt(Math.round(this.recording.duration / 1000))})</span>
@@ -487,10 +488,15 @@ class CommentCard {
         this._renderRecordRow();
       });
     } else {
-      row.innerHTML = `<button type="button" class="${p}btn-record">Record screen</button>
-        <label class="${p}record-mic"><input type="checkbox" checked /> Mic</label>`;
-      row.querySelector('button').addEventListener('click', () => this._startRecording(row.querySelector('input').checked));
+      // Voice is on by default; the browser asks for the mic once, and a denied mic records without narration.
+      row.innerHTML = `<button type="button" class="${p}btn-record">${RECORD_ICON}Record screen</button>`;
+      row.querySelector('button').addEventListener('click', () => this._startRecording(true));
     }
+
+    // While recording the card shrinks to a fixed top-right bar (Stop + timer).
+    // The rest of the card stays in the DOM, hidden, so typed text survives.
+    this.card.classList.toggle(`${p}record-mini`, rm.isRecording);
+    row.parentElement.classList.toggle(`${p}has-recording`, !!this.recording && !rm.isRecording);
 
     // Draw starts its own capture; never run both at once.
     const drawBtn = this.card.querySelector(`.${p}btn-draw`);
@@ -500,8 +506,8 @@ class CommentCard {
   async _startRecording(withMic) {
     const rm = this.recordingManager;
     rm.onTick = (remaining) => {
-      const btn = this.card.querySelector(`.${CONFIG.CLASS_PREFIX}btn-record.${CONFIG.CLASS_PREFIX}recording`);
-      if (btn) btn.textContent = `Stop ${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
+      const time = this.card.querySelector(`.${CONFIG.CLASS_PREFIX}rec-time`);
+      if (time) time.textContent = `${Math.floor(remaining / 60)}:${String(remaining % 60).padStart(2, '0')}`;
     };
     rm.onStop = (result) => {
       this.recording = result;
@@ -730,13 +736,7 @@ class CommentCard {
           if (drawBtn) {
             drawBtn.disabled = false;
             drawBtn.innerHTML = `
-              <svg viewBox="0 0 24 24" width="16" height="16">
-                <path d="M12 19l7-7 3 3-7 7-3-3z" fill="none" stroke="currentColor" stroke-width="2"/>
-                <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" fill="none" stroke="currentColor" stroke-width="2"/>
-                <path d="M2 2l7.586 7.586" stroke="currentColor" stroke-width="2"/>
-                <circle cx="11" cy="11" r="2" fill="currentColor"/>
-              </svg>
-              ${this.annotationData ? 'Edit annotations' : 'Attach annotations'}
+              ${drawButtonInner(!!this.annotationData)}
             `;
           }
 
@@ -796,13 +796,7 @@ class CommentCard {
         if (drawBtn) {
           drawBtn.disabled = false;
           drawBtn.innerHTML = `
-            <svg viewBox="0 0 24 24" width="16" height="16">
-              <path d="M12 19l7-7 3 3-7 7-3-3z" fill="none" stroke="currentColor" stroke-width="2"/>
-              <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" fill="none" stroke="currentColor" stroke-width="2"/>
-              <path d="M2 2l7.586 7.586" stroke="currentColor" stroke-width="2"/>
-              <circle cx="11" cy="11" r="2" fill="currentColor"/>
-            </svg>
-            Attach annotations
+            ${drawButtonInner(false)}
           `;
         }
 
@@ -916,20 +910,12 @@ class CommentCard {
         <div class="${CONFIG.CLASS_PREFIX}comment-micro-label">Tip: /high /medium /low sets priority</div>
       </div>
       ${screenshotPreviewHTML}
-      ${RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
+      <div class="${CONFIG.CLASS_PREFIX}attach-row">
+        ${!this.screenshotProvider ? `<button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">${drawButtonInner(!!this.drawingData)}</button>` : ''}
+        ${RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
+      </div>
       <div class="${CONFIG.CLASS_PREFIX}comment-actions">
         <button type="button" class="${CONFIG.CLASS_PREFIX}btn-cancel">Cancel</button>
-        ${!this.screenshotProvider ? `
-        <button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">
-          <svg viewBox="0 0 24 24" width="16" height="16">
-            <path d="M12 19l7-7 3 3-7 7-3-3z" fill="none" stroke="currentColor" stroke-width="2"/>
-            <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" fill="none" stroke="currentColor" stroke-width="2"/>
-            <path d="M2 2l7.586 7.586" stroke="currentColor" stroke-width="2"/>
-            <circle cx="11" cy="11" r="2" fill="currentColor"/>
-          </svg>
-          ${this.drawingData ? 'Edit annotations' : 'Attach annotations'}
-        </button>
-        ` : ''}
         <button type="button" class="${CONFIG.CLASS_PREFIX}btn-submit"></button>
       </div>
     `;
@@ -1243,6 +1229,7 @@ class CommentCard {
       logs: logsBlob,
       networkLogs: networkLogsBlob,
       video: this.recording ? this.recording.blob : null,
+      usage: this._usage(!!deferred),
       context: {
         pageUrl: window.location.href,
         userAgent: navigator.userAgent,
@@ -1524,6 +1511,7 @@ class CommentCard {
       title: this._generateFeedbackTitle(text),
       description: text, // raw; every render path escapes (PinManager, QueueViewerModal, _showQueued)
       assets: uploadedAssets,
+      usage: this._usage(),
       context: {
         pageUrl: window.location.href,
         userAgent: navigator.userAgent,
@@ -1831,6 +1819,18 @@ class CommentCard {
    */
   _recordingReplacesCapture() {
     return !!this.recording && (this.screenshotMode === 'local' || !CONFIG.API.rendererUrl);
+  }
+
+  /**
+   * What this feedback used. Sent to the backend for a GA4 usage event only;
+   * the backend does not store it on the feedback record.
+   */
+  _usage(hasDeferredScreenshot = false) {
+    return {
+      hasAnnotation: !!(this.annotationData && this.annotationData.paths && this.annotationData.paths.length > 0),
+      hasRecording: !!this.recording,
+      hasScreenshot: !!this.screenshot || !!this.screenshotDataURL || hasDeferredScreenshot
+    };
   }
 
   _generateFeedbackTitle(text) {
