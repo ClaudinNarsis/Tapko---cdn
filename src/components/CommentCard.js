@@ -517,6 +517,13 @@ class CommentCard {
       this.recording = result;
       this._renderRecordRow();
     };
+    // Redraw the row on every end, including ones that hand over no recording
+    // (capture ended by leaving the page), so it never keeps saying "recording".
+    const onEnded = () => {
+      window.removeEventListener(CONFIG.EVENTS.RECORDING_ENDED, onEnded);
+      if (this.card) this._renderRecordRow();
+    };
+    window.addEventListener(CONFIG.EVENTS.RECORDING_ENDED, onEnded);
     debugLogger.logUserAction('comment-card-record-click', { withMic });
     try {
       if (await rm.startRecording({ withMic })) this._renderRecordRow();

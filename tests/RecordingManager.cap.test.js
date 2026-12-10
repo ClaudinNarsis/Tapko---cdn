@@ -81,4 +81,38 @@ describe('RecordingManager — 60 s hard cap', () => {
     expect(ended).toHaveBeenCalledTimes(1);
     window.removeEventListener(CONFIG.EVENTS.RECORDING_ENDED, ended);
   });
+
+  it('stops and keeps the recording when the page is left (pagehide), timed to the moment it was left', async () => {
+    const rm = new RecordingManager();
+    const onStop = vi.fn();
+    rm.onStop = onStop;
+    await rm.startRecording();
+    vi.advanceTimersByTime(5000);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(rm.isRecording).toBe(false);
+    expect(onStop).toHaveBeenCalledTimes(1);
+    expect(onStop.mock.calls[0][0].duration).toBe(5000);
+    expect(screen.track.stop).toHaveBeenCalled();
+  });
+
+  it('on pageshow, finishes a recording whose capture the browser ended without telling us', async () => {
+    const rm = new RecordingManager();
+    const onStop = vi.fn();
+    rm.onStop = onStop;
+    await rm.startRecording();
+    screen.track.readyState = 'ended'; // bfcache: the track ended, no "ended" event reached us
+    window.dispatchEvent(new Event('pageshow'));
+    expect(rm.isRecording).toBe(false);
+    expect(onStop).toHaveBeenCalledTimes(1);
+  });
+
+  it('notices an ended capture on its own through the once-a-second check', async () => {
+    const rm = new RecordingManager();
+    rm.onStop = vi.fn();
+    await rm.startRecording();
+    screen.track.readyState = 'ended';
+    vi.advanceTimersByTime(1000);
+    expect(rm.isRecording).toBe(false);
+    expect(rm.onStop).toHaveBeenCalledTimes(1);
+  });
 });

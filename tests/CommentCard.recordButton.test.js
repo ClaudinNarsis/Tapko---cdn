@@ -54,4 +54,22 @@ describe('CommentCard — Record button', () => {
     card._renderRecordRow();
     expect(card.card.classList.contains(mini)).toBe(false);
   });
+
+  it('redraws the row when a recording ends without handing over a result', async () => {
+    const stream = { getTracks: () => [], getVideoTracks: () => [{ addEventListener: vi.fn(), stop: vi.fn() }], getAudioTracks: () => [] };
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getDisplayMedia: vi.fn().mockResolvedValue(stream), getUserMedia: vi.fn() } });
+    vi.stubGlobal('MediaStream', class {});
+    vi.stubGlobal('MediaRecorder', class {
+      static isTypeSupported() { return true; }
+      addEventListener() {} start() {} stop() {}
+    });
+    const card = makeCard();
+    await card._startRecording(false);
+    expect(card.card.classList.contains(`${CONFIG.CLASS_PREFIX}record-mini`)).toBe(true);
+    // Capture ended behind our back and nothing was recorded.
+    card.recordingManager.isRecording = false;
+    window.dispatchEvent(new CustomEvent(CONFIG.EVENTS.RECORDING_ENDED));
+    expect(card.card.classList.contains(`${CONFIG.CLASS_PREFIX}record-mini`)).toBe(false);
+    expect(recordBtn(card).textContent).toBe('Record screen');
+  });
 });

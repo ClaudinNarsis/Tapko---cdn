@@ -21,6 +21,16 @@ class RecordingManager {
     this.capTimeout = null;
     this.onTick = null; // (remainingSeconds) => void, once per second
     this.onStop = null; // ({ blob, duration, size }) => void, on any stop (button, cap, browser "Stop sharing")
+    this.endedAt = null;
+    this._finished = true;
+    // Leaving the page (link click, back/forward cache) ends the browser's capture
+    // without any track event, so stop on pagehide and re-check on pageshow.
+    this._onPageHide = () => {
+      if (!this.isRecording) return;
+      this.endedAt = Date.now();
+      this.stopRecording();
+    };
+    this._onPageShow = () => this._reconcile();
   }
 
   /**
@@ -83,9 +93,16 @@ class RecordingManager {
 
     this.mediaRecorder.start(1000);
     this.isRecording = true;
+    this._finished = false;
+    this.endedAt = null;
     this.startTime = Date.now();
+    window.addEventListener('pagehide', this._onPageHide);
+    window.addEventListener('pageshow', this._onPageShow);
     this.capTimeout = setTimeout(() => this.stopRecording(), MAX_DURATION_MS);
-    this.timerInterval = setInterval(() => this.onTick && this.onTick(this.getRemainingSeconds()), 1000);
+    this.timerInterval = setInterval(() => {
+      this._reconcile();
+      if (this.isRecording && this.onTick) this.onTick(this.getRemainingSeconds());
+    }, 1000);
     if (this.onTick) this.onTick(this.getRemainingSeconds());
 
     dispatchCustomEvent(CONFIG.EVENTS.RECORDING_STARTED, { timestamp: this.startTime });
@@ -100,6 +117,7 @@ class RecordingManager {
     this.isRecording = false;
     this._clearTimers();
     if (this.mediaRecorder.state !== 'inactive') this.mediaRecorder.stop();
+    else this._finish(); // the browser already stopped the recorder
   }
 
   /**
@@ -112,13 +130,29 @@ class RecordingManager {
     this._cleanup();
   }
 
+  /**
+   * Make the manager's state match reality: a capture the browser ended behind
+   * our back (page left, bfcache restore) must not keep showing "recording".
+   */
+  _reconcile() {
+    const track = this.streams[0]?.getVideoTracks()[0];
+    if (this.isRecording && track && track.readyState === 'ended') {
+      this.endedAt = this.endedAt || Date.now();
+      this.stopRecording();
+    } else if (!this.isRecording && !this._finished && this.mediaRecorder && this.mediaRecorder.state === 'inactive') {
+      this._finish(); // stop() was called but its event never ran
+    }
+  }
+
   _finish() {
+    if (this._finished) return;
+    this._finished = true;
     this._cleanup();
     dispatchCustomEvent(CONFIG.EVENTS.RECORDING_ENDED);
     if (!this.chunks.length) return;
     // Exactly MIME_TYPE, never blob.type with codecs: the presigned PUT signs this string.
     const blob = new Blob(this.chunks, { type: MIME_TYPE });
-    const duration = Math.min(Date.now() - this.startTime, MAX_DURATION_MS);
+    const duration = Math.min((this.endedAt || Date.now()) - this.startTime, MAX_DURATION_MS);
     dispatchCustomEvent(CONFIG.EVENTS.RECORDING_STOPPED, { duration });
     if (this.onStop) this.onStop({ blob, duration, size: blob.size });
   }
@@ -139,6 +173,8 @@ class RecordingManager {
    * Stop every screen and mic track, so the browser's sharing indicator goes away.
    */
   _cleanup() {
+    window.removeEventListener('pagehide', this._onPageHide);
+    window.removeEventListener('pageshow', this._onPageShow);
     this._clearTimers();
     this.streams.forEach(stream => stream.getTracks().forEach(track => track.stop()));
     this.streams = [];
