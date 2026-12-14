@@ -152,7 +152,7 @@ const results = [];
     const cx = Math.round(W * (0.3 + 0.4 * ((i % 3) / 2))), cy = Math.round(H * (0.35 + 0.15 * (i % 3)));
     await page.mouse.click(cx, cy);
     await page.waitForTimeout(800);
-    const ta = shadow().locator('textarea').first();
+    const ta = shadow().locator('textarea:visible').first();
     if (!(await ta.count())) { log(`#${i} y=${target}: NO CARD after click`); results.push({ i, target, sy, error: 'no card' }); continue; }
     await ta.fill(`harness comment ${i} at scrollY ${sy}`);
     await page.screenshot({ path: path.join(OUT, `truth-${i}-y${sy}.png`) });
@@ -163,7 +163,11 @@ const results = [];
       const btn = shadow().locator('button', { hasText: /annotation/i }).first();
       if (await btn.count()) { await btn.click(); await page.waitForTimeout(15000); await page.screenshot({ path: path.join(OUT, `annotate-${i}.png`) }); }
       results.push({ i, target, sy, annotateScreenshot: `annotate-${i}.png` });
-      await page.keyboard.press('Escape'); continue;
+      // Escape only closes the drawing canvas and restores the card, so the next
+      // comment's textarea fill hit a hidden card (#132). Close everything instead.
+      await page.evaluate(() => { window.Tapko.closeAll && window.Tapko.closeAll(); window.Tapko.exitFeedbackMode(); }).catch(() => {});
+      await page.waitForTimeout(500);
+      continue;
     }
     await shadow().locator('.dtc-btn-submit').first().click();
     if (SCENARIO === 'midscroll') { for (let k = 0; k < 6; k++) { await page.mouse.wheel(0, 400); await page.waitForTimeout(80); } }
