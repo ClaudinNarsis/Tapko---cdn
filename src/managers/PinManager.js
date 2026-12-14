@@ -14,6 +14,9 @@ import { fromAnchorCoords, readAnchorCoords } from '../utils/anchorCoords.js';
  * PinManager - Manages pin lifecycle (fetch, render, position, click)
  * Phase 1: Local browser only, coordinate-based positioning
  */
+// Statuses meaning the feedback is done; their pins are not drawn.
+const FINISHED_STATUSES = new Set(['resolved', 'closed']);
+
 class PinManager {
   constructor(shadowRoot, apiClient, options = {}) {
     this.shadowRoot = shadowRoot;
@@ -124,6 +127,14 @@ class PinManager {
 
       console.log(`[PinManager] Found ${feedbacksForPage.length} feedbacks for current page`);
 
+      // Finished work is not drawn. `resolved` and `closed` are the backend's
+      // "done" statuses (the MCP list_feedback hides them by default too);
+      // leaving them on the page buries what is still open and confuses
+      // reviewers about what needs attention.
+      const openFeedbacksForPage = feedbacksForPage.filter(
+        feedback => !FINISHED_STATUSES.has(feedback.status)
+      );
+
       // 3. Filter feedbacks based on device compatibility.
       //
       // Skipped entirely when anchored. The filter scores a feedback's recorded
@@ -134,8 +145,8 @@ class PinManager {
       // comments based on nothing but the viewer's window dimensions.
       const threshold = 80;
       const compatibleFeedbacks = this._isAnchored()
-        ? feedbacksForPage
-        : feedbacksForPage.filter(feedback => {
+        ? openFeedbacksForPage
+        : openFeedbacksForPage.filter(feedback => {
         const feedbackDeviceInfo = extractFeedbackDeviceInfo(feedback);
         const feedbackId = feedback.feedbackId || feedback.id;
         const comment = feedback.feedbackTitle || feedback.description || feedback.title || feedback.comment || feedback.message || 'No comment';
@@ -173,7 +184,7 @@ class PinManager {
       console.log(`[PinManager] ${compatibleFeedbacks.length} feedbacks compatible with current device`);
 
       // Calculate stats for hidden feedbacks
-      this.hiddenFeedbackStats = getHiddenFeedbackStats(feedbacksForPage, compatibleFeedbacks);
+      this.hiddenFeedbackStats = getHiddenFeedbackStats(openFeedbacksForPage, compatibleFeedbacks);
       console.log('[PinManager] Hidden feedback stats:', this.hiddenFeedbackStats);
 
       // 4. Create pins from compatible feedbacks with position data
