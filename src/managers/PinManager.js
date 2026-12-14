@@ -34,6 +34,25 @@ class PinManager {
     this.anchorBasis = Number(options.anchorBasis) || 0;
     // When set, pins are selected by context.surface instead of pageUrl.
     this.surface = options.surface || null;
+    // Called with a pin's queueId when the reviewer taps Retry on a "Not sent"
+    // pin. Wired by the widget; absent in bare PinManager use.
+    this.onRetry = options.onRetry || null;
+  }
+
+  /**
+   * Mark a pin as never having reached the team ("Not sent"), or clear the
+   * mark. The pin is created the moment a comment is queued, so without this a
+   * comment that exhausted its retries looks exactly like a posted one.
+   * @param {string} pinId
+   * @param {boolean} notSent
+   * @returns {boolean} true when the pin exists
+   */
+  setPinNotSent(pinId, notSent) {
+    const pin = this.pins.get(pinId);
+    if (!pin) return false;
+    pin.data.notSent = !!notSent;
+    pin.element.classList.toggle(`${CONFIG.CLASS_PREFIX}not-sent`, !!notSent);
+    return true;
   }
 
   /**
@@ -479,16 +498,25 @@ class PinManager {
       'open': 'Open'
     };
 
+    const isNotSent = pinData.notSent === true;
     const isKnownStatus = Object.prototype.hasOwnProperty.call(statusLabels, status);
-    const statusClass = isKnownStatus ? status : 'unknown';
-    const statusLabel = isKnownStatus
-      ? statusLabels[status]
-      : this._escapeHTML(status.charAt(0).toUpperCase() + status.slice(1));
+    const statusClass = isNotSent ? 'not_sent' : (isKnownStatus ? status : 'unknown');
+    const statusLabel = isNotSent
+      ? 'Not sent'
+      : (isKnownStatus
+        ? statusLabels[status]
+        : this._escapeHTML(status.charAt(0).toUpperCase() + status.slice(1)));
     const editedBadge = pinData.editedAt
       ? `<span class="${CONFIG.CLASS_PREFIX}pin-detail-edited">Edited</span>`
       : '';
 
-    const ownerActions = pinData.isOwner ? `
+    const notSentActions = isNotSent ? `
+      <div class="${CONFIG.CLASS_PREFIX}pin-detail-actions">
+        <span class="${CONFIG.CLASS_PREFIX}pin-detail-not-sent-note">This comment didn't reach the team.</span>
+        <button class="${CONFIG.CLASS_PREFIX}pin-detail-retry" aria-label="Retry sending">Retry</button>
+      </div>` : '';
+
+    const ownerActions = (pinData.isOwner && !isNotSent) ? `
       <div class="${CONFIG.CLASS_PREFIX}pin-detail-actions">
         <button class="${CONFIG.CLASS_PREFIX}pin-detail-edit" aria-label="Edit feedback">Edit</button>
         <button class="${CONFIG.CLASS_PREFIX}pin-detail-delete" aria-label="Delete feedback">Delete</button>
@@ -506,10 +534,20 @@ class PinManager {
       <div class="${CONFIG.CLASS_PREFIX}pin-detail-content">
         <p>${this._escapeHTML(pinData.comment.text)}</p>
       </div>
-      ${ownerActions}
+      ${ownerActions}${notSentActions}
     `;
 
-    if (pinData.isOwner) {
+    if (isNotSent) {
+      const retryBtn = card.querySelector(`.${CONFIG.CLASS_PREFIX}pin-detail-retry`);
+      if (retryBtn) retryBtn.addEventListener('click', () => {
+        const queueId = pinData.queueId || pinData.id;
+        if (this.onRetry) this.onRetry(queueId);
+        this.setPinNotSent(pinData.id, false);
+        card.remove();
+      });
+    }
+
+    if (pinData.isOwner && !isNotSent) {
       const editBtn = card.querySelector(`.${CONFIG.CLASS_PREFIX}pin-detail-edit`);
       const deleteBtn = card.querySelector(`.${CONFIG.CLASS_PREFIX}pin-detail-delete`);
       console.log('[PinManager] Attaching owner action listeners:', { editBtnFound: !!editBtn, deleteBtnFound: !!deleteBtn });
