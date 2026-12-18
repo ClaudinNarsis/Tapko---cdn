@@ -85,6 +85,8 @@ class CommentCard {
       screenshotMode = 'auto',
       placeholderText,
       submitButtonText,
+      showBranding = false,
+      maxRecordingSeconds,
       anchorEl = null,
       anchorBasis = 0,
       surface = null
@@ -101,6 +103,7 @@ class CommentCard {
     this.screenshotMode = screenshotMode;
     this.placeholderText = placeholderText;
     this.submitButtonText = submitButtonText;
+    this.showBranding = showBranding === true;
     this.anchorEl = anchorEl;
     this.anchorBasis = anchorBasis;
     this.surface = surface;
@@ -108,7 +111,11 @@ class CommentCard {
     this.card = null;
     this.pinMarker = null;
     this.draftPinId = null; // NEW: Track draft pin ID
-    this.recordingManager = new RecordingManager();
+    // Plan cap in seconds. 0 = no recording on this plan; absent (old backend) = default 60 s.
+    this.recordingEnabled = maxRecordingSeconds !== 0;
+    this.recordingManager = new RecordingManager(
+      Number.isFinite(maxRecordingSeconds) && maxRecordingSeconds > 0 ? maxRecordingSeconds * 1000 : undefined
+    );
     this.selectedEmoji = null;
     this.isSubmitting = false;
     this.isMinimized = false;
@@ -240,7 +247,7 @@ class CommentCard {
         </div>
         <div class="${CONFIG.CLASS_PREFIX}attach-row">
           <button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">${drawButtonInner(false)}</button>
-          ${RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
+          ${this.recordingEnabled && RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
         </div>
         <div class="${CONFIG.CLASS_PREFIX}comment-actions">
           <button type="button" class="${CONFIG.CLASS_PREFIX}btn-cancel">Cancel</button>
@@ -271,6 +278,15 @@ class CommentCard {
     const submitBtn = root.querySelector(`.${CONFIG.CLASS_PREFIX}btn-submit`);
     if (submitBtn) {
       submitBtn.textContent = this.submitButtonText || CONFIG.DEFAULTS.submitButtonText;
+    }
+    // Free-plan "Powered by tapko" link (backend sets showBranding only for Free owners).
+    if (this.showBranding) {
+      const link = createElement('a', `${CONFIG.CLASS_PREFIX}powered-by`);
+      link.href = 'https://tapko.app/for/clients?utm_source=widget&utm_medium=powered_by';
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = 'Powered by tapko';
+      (root.querySelector(`.${CONFIG.CLASS_PREFIX}comment-bubble`) || root).appendChild(link);
     }
   }
 
@@ -1013,7 +1029,7 @@ class CommentCard {
       ${screenshotPreviewHTML}
       <div class="${CONFIG.CLASS_PREFIX}attach-row">
         ${!this.screenshotProvider ? `<button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">${drawButtonInner(!!this.drawingData)}</button>` : ''}
-        ${RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
+        ${this.recordingEnabled && RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
       </div>
       <div class="${CONFIG.CLASS_PREFIX}comment-actions">
         <button type="button" class="${CONFIG.CLASS_PREFIX}btn-cancel">Cancel</button>

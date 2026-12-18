@@ -932,6 +932,8 @@ import debugLogger from './utils/DebugLogger.js';
           screenshotMode: this.projectData?.screenshotMode,
           placeholderText: this.projectData?.widgetSettings?.placeholderText,
           submitButtonText: this.projectData?.widgetSettings?.submitButtonText,
+          showBranding: this.projectData?.showBranding,
+          maxRecordingSeconds: this.projectData?.maxRecordingSeconds,
           anchorEl,
           anchorBasis: this.config.anchorBasis,
           surface: this.config.surface,
