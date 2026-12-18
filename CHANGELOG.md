@@ -2,6 +2,18 @@
 
 All notable changes to Tapko CDN Widget are documented here.
 
+## [4.9.0.0] - 2026-12-18
+
+### Added
+- A "Powered by tapko" link on Free-plan widgets. Paid plans don't show it
+- Recording length follows the plan: the widget uses the backend's `maxRecordingSeconds` as the cap, and hides the Record button when it is 0 (Free)
+- A comment that could not be sent shows as "Not sent" on its pin. It stays after a reload, shows the failed banner again, and goes back to normal on retry
+
+### Fixed
+- Pins are no longer drawn for resolved or closed feedback
+- Submitting a comment by clicking an SVG element no longer throws a DataCloneError
+- Screenshots taken in the browser keep CSS-in-JS styles, the hidden state of fixed elements and the page background
+
 ## [4.8.0.0] - 2026-12-09
 
 ### Added
