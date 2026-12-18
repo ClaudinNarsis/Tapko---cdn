@@ -212,7 +212,9 @@ export function getElementHierarchy(element) {
     hierarchy.unshift({
       tagName: current.tagName.toLowerCase(),
       id: current.id || null,
-      className: current.className || null,
+      // SVG elements expose className as an SVGAnimatedString, which IndexedDB
+      // cannot structured-clone (DataCloneError, #133). Read the attribute instead.
+      className: current.getAttribute('class') || null,
       selector: selector,
       attributes: getRelevantAttributes(current)
     });
