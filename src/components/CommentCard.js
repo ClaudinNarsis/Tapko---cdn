@@ -86,6 +86,7 @@ class CommentCard {
       placeholderText,
       submitButtonText,
       showBranding = false,
+      maxRecordingSeconds,
       anchorEl = null,
       anchorBasis = 0,
       surface = null
@@ -110,7 +111,11 @@ class CommentCard {
     this.card = null;
     this.pinMarker = null;
     this.draftPinId = null; // NEW: Track draft pin ID
-    this.recordingManager = new RecordingManager();
+    // Plan cap in seconds. 0 = no recording on this plan; absent (old backend) = default 60 s.
+    this.recordingEnabled = maxRecordingSeconds !== 0;
+    this.recordingManager = new RecordingManager(
+      Number.isFinite(maxRecordingSeconds) && maxRecordingSeconds > 0 ? maxRecordingSeconds * 1000 : undefined
+    );
     this.selectedEmoji = null;
     this.isSubmitting = false;
     this.isMinimized = false;
@@ -242,7 +247,7 @@ class CommentCard {
         </div>
         <div class="${CONFIG.CLASS_PREFIX}attach-row">
           <button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">${drawButtonInner(false)}</button>
-          ${RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
+          ${this.recordingEnabled && RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
         </div>
         <div class="${CONFIG.CLASS_PREFIX}comment-actions">
           <button type="button" class="${CONFIG.CLASS_PREFIX}btn-cancel">Cancel</button>
@@ -1024,7 +1029,7 @@ class CommentCard {
       ${screenshotPreviewHTML}
       <div class="${CONFIG.CLASS_PREFIX}attach-row">
         ${!this.screenshotProvider ? `<button type="button" class="${CONFIG.CLASS_PREFIX}btn-draw">${drawButtonInner(!!this.drawingData)}</button>` : ''}
-        ${RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
+        ${this.recordingEnabled && RecordingManager.isSupported() ? `<div class="${CONFIG.CLASS_PREFIX}record-row"></div>` : ''}
       </div>
       <div class="${CONFIG.CLASS_PREFIX}comment-actions">
         <button type="button" class="${CONFIG.CLASS_PREFIX}btn-cancel">Cancel</button>

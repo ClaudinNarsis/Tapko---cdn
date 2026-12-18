@@ -22,7 +22,9 @@ const FPS = 15;
 const DEFAULT_SIZE = { width: 1280, height: 720 };
 
 class RecordingManager {
-  constructor() {
+  // maxDurationMs: plan cap from the backend; defaults to 60 s (old backend sends none).
+  constructor(maxDurationMs = MAX_DURATION_MS) {
+    this.maxDurationMs = maxDurationMs;
     this.mediaRecorder = null;
     this.chunks = [];
     this.streams = []; // live captures only (screen, mic); the bridge below outlives them
@@ -191,7 +193,7 @@ class RecordingManager {
 
   _startTimers() {
     this._clearTimers();
-    this.capTimeout = setTimeout(() => this.stopRecording(), Math.max(0, MAX_DURATION_MS - this.elapsedMs));
+    this.capTimeout = setTimeout(() => this.stopRecording(), Math.max(0, this.maxDurationMs - this.elapsedMs));
     this.timerInterval = setInterval(() => {
       this._reconcile();
       if (this.isRecording && !this.isPaused && this.onTick) this.onTick(this.getRemainingSeconds());
@@ -290,7 +292,7 @@ class RecordingManager {
     if (!this.chunks.length) return;
     // Exactly MIME_TYPE, never blob.type with codecs: the presigned PUT signs this string.
     const blob = new Blob(this.chunks, { type: MIME_TYPE });
-    const duration = Math.min(this.elapsedMs, MAX_DURATION_MS);
+    const duration = Math.min(this.elapsedMs, this.maxDurationMs);
     dispatchCustomEvent(CONFIG.EVENTS.RECORDING_STOPPED, { duration });
     if (this.onStop) this.onStop({ blob, duration, size: blob.size });
   }
@@ -305,7 +307,7 @@ class RecordingManager {
   }
 
   getRemainingSeconds() {
-    return Math.max(0, Math.ceil((MAX_DURATION_MS - this.getElapsedMs()) / 1000));
+    return Math.max(0, Math.ceil((this.maxDurationMs - this.getElapsedMs()) / 1000));
   }
 
   _clearTimers() {

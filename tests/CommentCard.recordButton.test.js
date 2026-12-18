@@ -9,10 +9,10 @@ vi.mock('../src/utils/screenshot.js', () => ({
 const { CommentCard } = await import('../src/components/CommentCard.js');
 const { CONFIG } = await import('../src/config.js');
 
-function makeCard() {
+function makeCard(options = {}) {
   const target = document.createElement('div');
   document.body.appendChild(target);
-  return new CommentCard(target, { x: 10, y: 10 }, { userId: 'u1', projectId: 'p1' }, document.body, null, {});
+  return new CommentCard(target, { x: 10, y: 10 }, { userId: 'u1', projectId: 'p1' }, document.body, null, options);
 }
 const recordBtn = (card) => card.card.querySelector(`.${CONFIG.CLASS_PREFIX}btn-record`);
 
@@ -39,6 +39,17 @@ describe('CommentCard — Record button', () => {
     expect(attached.querySelector(`.${CONFIG.CLASS_PREFIX}record-attached-title`).textContent).toBe('Recording attached');
     expect(attached.querySelector(`.${CONFIG.CLASS_PREFIX}record-attached-time`).textContent).toContain('0:42');
     expect(card.card.querySelector(`.${CONFIG.CLASS_PREFIX}attach-row`).classList.contains(`${CONFIG.CLASS_PREFIX}has-recording`)).toBe(true);
+  });
+
+  it('is hidden when the plan allows no recording (maxRecordingSeconds 0), shown and capped otherwise', () => {
+    vi.stubGlobal('navigator', { ...navigator, mediaDevices: { getDisplayMedia: vi.fn() } });
+    vi.stubGlobal('MediaRecorder', { isTypeSupported: (t) => t === 'video/webm' });
+    expect(recordBtn(makeCard({ maxRecordingSeconds: 0 }))).toBeNull();
+    expect(recordBtn(makeCard({}))).not.toBeNull(); // old backend: field absent
+    const pro = makeCard({ maxRecordingSeconds: 120 });
+    expect(recordBtn(pro)).not.toBeNull();
+    expect(pro.recordingManager.maxDurationMs).toBe(120000);
+    expect(makeCard({}).recordingManager.maxDurationMs).toBe(60000);
   });
 
   it('collapses to the mini bar while recording and restores after stop', () => {
