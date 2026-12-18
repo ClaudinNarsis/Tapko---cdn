@@ -25,6 +25,13 @@ All notable changes to Tapko CDN Widget are documented here.
 - Screenshots of the page as it was at Submit: the snapshot is taken at the moment you press Submit, so scrolling right after no longer captures the wrong section
 - Autoplay hero videos show their current frame in screenshots instead of a grey gradient, and site web fonts are kept in screenshots
 
+## [4.7.3.0] - 2026-12-07
+
+### Fixed
+- WebGL scenes that only redraw on scroll no longer come out blank in screenshots
+- Screenshots captured from the browser keep the page's styling on heavy pages: stylesheets are now inlined first, with their own time budget, so images and fonts can't crowd them out
+- One flat-colour server render (a preloader or mid-animation frame) no longer switches every later comment on that page to in-browser capture. It takes two
+
 ## [4.7.2.0] - 2026-11-26
 
 ### Changed
