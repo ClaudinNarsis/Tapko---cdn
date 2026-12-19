@@ -2,6 +2,18 @@
 
 All notable changes to Tapko CDN Widget are documented here.
 
+## [4.9.0.0] - 2026-12-18
+
+### Added
+- A "Powered by tapko" link on Free-plan widgets. Paid plans don't show it
+- Recording length follows the plan: the widget uses the backend's `maxRecordingSeconds` as the cap, and hides the Record button when it is 0 (Free)
+- A comment that could not be sent shows as "Not sent" on its pin. It stays after a reload, shows the failed banner again, and goes back to normal on retry
+
+### Fixed
+- Pins are no longer drawn for resolved or closed feedback
+- Submitting a comment by clicking an SVG element no longer throws a DataCloneError
+- Screenshots taken in the browser keep CSS-in-JS styles, the hidden state of fixed elements and the page background
+
 ## [4.8.0.0] - 2026-12-09
 
 ### Added
@@ -24,6 +36,13 @@ All notable changes to Tapko CDN Widget are documented here.
 - One flat-colour server render (for example a preloader still on screen) no longer switches every later comment on that page to in-page capture. It takes two in a row
 - Screenshots of the page as it was at Submit: the snapshot is taken at the moment you press Submit, so scrolling right after no longer captures the wrong section
 - Autoplay hero videos show their current frame in screenshots instead of a grey gradient, and site web fonts are kept in screenshots
+
+## [4.7.3.0] - 2026-12-07
+
+### Fixed
+- WebGL scenes that only redraw on scroll no longer come out blank in screenshots
+- Screenshots captured from the browser keep the page's styling on heavy pages: stylesheets are now inlined first, with their own time budget, so images and fonts can't crowd them out
+- One flat-colour server render (a preloader or mid-animation frame) no longer switches every later comment on that page to in-browser capture. It takes two
 
 ## [4.7.2.0] - 2026-11-26
 
