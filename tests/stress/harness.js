@@ -39,6 +39,8 @@ const results = [];
 (async () => {
   const ctx = await chromium.launchPersistentContext(PROFILE, {
     channel: 'chrome', headless: args.headed ? false : true,
+    // Strict-CSP sites (no 'unsafe-inline') block page.addScriptTag({content}); bypass so the harness can inject the bundle.
+    bypassCSP: true,
     viewport: { width: W, height: H }, deviceScaleFactor: DPR,
     // STRESS_VIDEO=1: record the run (footage for marketing cuts). Off by default.
     recordVideo: process.env.STRESS_VIDEO ? { dir: OUT, size: { width: W, height: H } } : undefined,
