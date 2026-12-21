@@ -425,7 +425,7 @@ class CommentCard {
         }
 
         if (e.key === 'Escape') {
-          this.close();
+          this.requestEscape();
         } else if (e.key === 'Enter' && !e.shiftKey) {
           e.preventDefault();
           this.submit();
@@ -1123,6 +1123,57 @@ class CommentCard {
       }
     };
     document.addEventListener('keydown', handleEsc);
+  }
+
+  /**
+   * True when closing the card would throw work away: typed text, drawn
+   * annotations, or an attached/active recording (#137).
+   */
+  hasDraft() {
+    const hasText = this._getCurrentText().trim().length > 0;
+    const hasAnnotations = !!(this.annotationData && (this.annotationData.hasAnnotations ?? this.annotationData.paths?.length));
+    return hasText || hasAnnotations || !!this.recording || !!this.recordingManager?.isRecording;
+  }
+
+  /**
+   * Esc on the card. An empty card closes at once; a card with a draft shows
+   * an inline hint first and discards only on a second Esc within 2 s.
+   * Returns true when the card was closed.
+   */
+  requestEscape() {
+    if (!this.hasDraft()) {
+      this.close();
+      return true;
+    }
+    if (this._discardArmed) {
+      this.close();
+      return true;
+    }
+    this._discardArmed = true;
+    const label = this.card.querySelector(`.${CONFIG.CLASS_PREFIX}comment-micro-label`);
+    const original = label ? label.textContent : '';
+    if (label) label.textContent = 'Discard comment? Esc again to discard';
+    this._discardTimer = setTimeout(() => {
+      this._discardArmed = false;
+      this._discardTimer = null;
+      const l = this.card && this.card.querySelector(`.${CONFIG.CLASS_PREFIX}comment-micro-label`);
+      if (l) l.textContent = original;
+    }, 2000);
+    return false;
+  }
+
+  /**
+   * A tap elsewhere while this card holds a draft: keep the card, shake it
+   * briefly and put focus back in the textarea (#137).
+   */
+  nudge() {
+    if (typeof this.card.animate === 'function') {
+      this.card.animate(
+        [{ transform: 'translateX(0)' }, { transform: 'translateX(-6px)' }, { transform: 'translateX(6px)' }, { transform: 'translateX(0)' }],
+        { duration: 200 }
+      );
+    }
+    this._focusTextarea();
   }
 
   /**
@@ -2095,6 +2146,10 @@ class CommentCard {
    * Cleanup resources
    */
   _cleanup() {
+    if (this._discardTimer) {
+      clearTimeout(this._discardTimer);
+      this._discardTimer = null;
+    }
     this._abortPrecapture();
     if (this.timerInterval) {
       clearInterval(this.timerInterval);
