@@ -2386,6 +2386,48 @@
   font-weight: 500;
 }
 
+/* Skip link offered a few seconds into a capture (#162) */
+.screenshot-capturing-skip {
+  margin-top: 16px;
+  padding: 4px 8px;
+  background: none;
+  border: none;
+  color: #4f46e5;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.screenshot-capturing-skip[hidden] {
+  display: none;
+}
+
+.screenshot-capturing-skip:focus-visible {
+  outline: 2px solid #4f46e5;
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+/* Short notice when a capture ended with no screenshot (#162): no backdrop,
+   never blocks the page. */
+.screenshot-permission-overlay.screenshot-permission-overlay--notice {
+  background: transparent;
+  backdrop-filter: none;
+  pointer-events: none;
+  align-items: flex-end;
+  padding-bottom: 32px;
+}
+
+.screenshot-permission-overlay--notice .screenshot-permission-content {
+  padding: 12px 20px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 500;
+  color: #374151;
+}
+
 /* ===========================================
    EXIT WARNING DIALOG
    =========================================== */
