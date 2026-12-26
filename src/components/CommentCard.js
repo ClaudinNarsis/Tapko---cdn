@@ -1859,6 +1859,10 @@ class CommentCard {
         widgetOverlay,
         renderMode: this.renderMode,
         screenshotMode: this.screenshotMode,
+        // The comment is sent either way, so say that on the skip link and
+        // tell the user when it goes without a screenshot (#162).
+        skipLabel: 'Send without screenshot',
+        noScreenshotNotice: 'Sending without a screenshot.',
         ...(atSubmit ? { snapshot: atSubmit.snapshot } : {})
       });
 
