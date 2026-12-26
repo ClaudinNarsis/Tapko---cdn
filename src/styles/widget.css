@@ -688,6 +688,24 @@
   cursor: pointer;
 }
 
+/* Not sent: the comment exhausted its retries and never reached the team */
+.dtc-comment-pin.dtc-not-sent {
+  background: #ffffff;
+  border: 2px solid #dc2626;
+  box-shadow: 0 2px 8px rgba(220, 38, 38, 0.4);
+}
+
+.dtc-pin-detail-status-not_sent {
+  background-color: #fee2e2;
+  color: #991b1b;
+}
+
+.dtc-pin-detail-not-sent-note {
+  font-size: 12px;
+  color: #991b1b;
+  margin-right: 8px;
+}
+
 /* Draft pin (temporary, shown during comment creation) */
 .dtc-comment-pin.dtc-draft {
   opacity: 0.7;
@@ -1174,6 +1192,20 @@
   align-items: center;
   gap: 8px;
   margin-top: 12px;
+}
+
+.dtc-powered-by {
+  display: block;
+  margin-top: 8px;
+  font-size: 11px;
+  text-align: right;
+  color: #9ca3af;
+  text-decoration: none;
+}
+
+.dtc-powered-by:hover {
+  color: #6b7280;
+  text-decoration: underline;
 }
 
 .dtc-btn-cancel,

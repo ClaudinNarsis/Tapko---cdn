@@ -9,6 +9,7 @@ class SyncStatusIndicator {
     this.currentState = 'idle'; // idle, syncing, failed, warning, completed
     this.stats = { current: 0, total: 0, failed: 0 };
     this.autoHideTimer = null;
+    this.fadeTimer = null;
 
     this.init();
     this.setupEventListeners();
@@ -107,6 +108,7 @@ class SyncStatusIndicator {
    * Show syncing state
    */
   showSyncing() {
+    this._cancelHide();
     this.currentState = 'syncing';
     this.render();
     this.show();
@@ -116,6 +118,7 @@ class SyncStatusIndicator {
    * Show completed state
    */
   showCompleted() {
+    this._cancelHide();
     this.currentState = 'completed';
     this.render();
     this.show();
@@ -130,6 +133,7 @@ class SyncStatusIndicator {
    * Show failed state
    */
   async showFailed() {
+    this._cancelHide();
     this.currentState = 'failed';
     const stats = await this.queueManager.getQueueStats();
     this.stats.failed = stats.failed;
@@ -141,13 +145,14 @@ class SyncStatusIndicator {
    * Show resumed state
    */
   showResumed(count) {
+    this._cancelHide();
     this.currentState = 'resumed';
     this.stats.total = count;
     this.render();
     this.show();
 
     // Auto-hide after 3 seconds
-    setTimeout(() => {
+    this.autoHideTimer = setTimeout(() => {
       this.hide();
     }, 3000);
   }
@@ -156,13 +161,14 @@ class SyncStatusIndicator {
    * Show queued state
    */
   showQueued(count) {
+    this._cancelHide();
     this.currentState = 'queued';
     this.stats.total = count;
     this.render();
     this.show();
 
     // Auto-hide after 3 seconds
-    setTimeout(() => {
+    this.autoHideTimer = setTimeout(() => {
       this.hide();
     }, 3000);
   }
@@ -171,6 +177,7 @@ class SyncStatusIndicator {
    * Show warning state (before tab close)
    */
   showWarning(remaining) {
+    this._cancelHide();
     this.currentState = 'warning';
     this.stats.remaining = remaining;
     this.render();
@@ -222,15 +229,29 @@ class SyncStatusIndicator {
    * Hide the indicator
    */
   hide() {
+    this._cancelHide();
     this.element.classList.remove('visible');
-    setTimeout(() => {
+    this.fadeTimer = setTimeout(() => {
+      this.fadeTimer = null;
       this.element.style.display = 'none';
       this.currentState = 'idle';
     }, 300);
+  }
 
+  /**
+   * Cancel any pending auto-hide or fade-out. Every state change calls this
+   * first, so a timer left over from an earlier banner ("queued", "resumed",
+   * "synced") can never hide a newer one such as "failed".
+   * @private
+   */
+  _cancelHide() {
     if (this.autoHideTimer) {
       clearTimeout(this.autoHideTimer);
       this.autoHideTimer = null;
+    }
+    if (this.fadeTimer) {
+      clearTimeout(this.fadeTimer);
+      this.fadeTimer = null;
     }
   }
 
@@ -537,9 +558,7 @@ class SyncStatusIndicator {
    * Destroy the component
    */
   destroy() {
-    if (this.autoHideTimer) {
-      clearTimeout(this.autoHideTimer);
-    }
+    this._cancelHide();
     if (this.element && this.element.parentNode) {
       this.element.parentNode.removeChild(this.element);
     }

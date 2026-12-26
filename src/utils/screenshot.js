@@ -998,7 +998,9 @@ function _nextFrame(ms = 100) {
  */
 function _stampStickyOffsets() {
   document.querySelectorAll('body *').forEach(el => {
-    if (getComputedStyle(el).position !== 'sticky') return;
+    const cs = getComputedStyle(el);
+    _stampFixedState(el, cs);
+    if (cs.position !== 'sticky') return;
     const now = el.getBoundingClientRect();
     const saved = el.getAttribute('style');
     el.style.setProperty('position', 'relative', 'important');
@@ -1067,6 +1069,99 @@ function _collectCanvasFrames(frames, minFraction = 0.1) {
   return all;
 }
 
+/**
+ * CSS-in-JS libraries (styled-components, emotion, JSS) add rules with
+ * CSSStyleSheet.insertRule in production. Those rules live only in the CSSOM:
+ * the <style> element's text stays empty, so cloneNode() copies an empty tag
+ * and the renderer paints the page without them (#151, #152). Copy the live
+ * rules into the clone's <style> elements, paired by index, and append
+ * document.adoptedStyleSheets as one extra <style>.
+ */
+function _copyCSSOMRules(clone) {
+  const serialise = sheet => {
+    try { return [...sheet.cssRules].map(r => r.cssText).join('\n'); } catch { return null; } // cross-origin
+  };
+  const liveStyles = [...document.querySelectorAll('style')];
+  const cloneStyles = [...clone.querySelectorAll('style')];
+  liveStyles.forEach((live, i) => {
+    const target = cloneStyles[i];
+    if (!target || !live.sheet) return;
+    const rules = serialise(live.sheet);
+    // Only rules that are not already in the text: a normal <style> parses its
+    // text into the same rules, so leave it alone and keep its formatting.
+    if (!rules) return;
+    const text = live.textContent.trim();
+    if (!text || live.sheet.cssRules.length > _countTextRules(text)) target.textContent = rules;
+  });
+  const adopted = document.adoptedStyleSheets || [];
+  const adoptedCSS = adopted.map(serialise).filter(Boolean).join('\n');
+  if (adoptedCSS) {
+    const style = document.createElement('style');
+    style.setAttribute('data-tapko-adopted', '1');
+    style.textContent = adoptedCSS;
+    clone.querySelector('head')?.appendChild(style);
+  }
+}
+
+/** Rough count of top-level rules in CSS text (a fresh parse of the text). */
+function _countTextRules(css) {
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    return sheet.cssRules.length;
+  } catch {
+    return Infinity; // can't tell: keep the text as it is
+  }
+}
+
+/**
+ * A fixed element's visible state is often set at runtime: an auto-hiding
+ * header slid off with translateY(-100%), a menu faded out. The renderer opens
+ * the snapshot fresh, so a state that came from a transition, a Web Animation
+ * or a scroll-direction script can be lost and the element shows again on top
+ * of the content (hellomonday.com header, #152). Bake the computed transform,
+ * opacity and visibility of every fixed element into its inline style.
+ */
+const _FROZEN_FIXED_PROPS = ['transform', 'translate', 'opacity', 'visibility'];
+function _stampFixedState(el, cs) {
+  if (cs.position !== 'fixed') return;
+  const state = _FROZEN_FIXED_PROPS
+    .map(prop => [prop, cs.getPropertyValue(prop)])
+    .filter(([, v]) => v)
+    .map(([p, v]) => `${p}:${v}`)
+    .join(';');
+  if (state) el.setAttribute('data-tapko-fixed', state);
+}
+
+function _applyFixedState(clone) {
+  clone.querySelectorAll('[data-tapko-fixed]').forEach(el => {
+    el.getAttribute('data-tapko-fixed').split(';').forEach(decl => {
+      const i = decl.indexOf(':');
+      if (i > 0) el.style.setProperty(decl.slice(0, i), decl.slice(i + 1), 'important');
+    });
+    // Mid-transition values must not animate again in the renderer.
+    el.style.setProperty('transition', 'none', 'important');
+    el.removeAttribute('data-tapko-fixed');
+  });
+}
+
+/**
+ * The page background painted at Submit, baked onto the clone's <html> and
+ * <body>. A colour a script applied (a GSAP tween, a theme switch) can come
+ * from state the fresh render doesn't rebuild, and the renderer then paints
+ * white (hellomonday.com lavender, #151). Transparent values are left alone so
+ * the normal body-to-canvas background propagation still applies.
+ */
+function _applyPageBackground(clone) {
+  const transparent = v => !v || v === 'transparent' || /^rgba\([^)]*,\s*0\)$/.test(v);
+  const pairs = [[document.documentElement, clone], [document.body, clone.querySelector('body')]];
+  pairs.forEach(([live, target]) => {
+    if (!live || !target) return;
+    const bg = getComputedStyle(live).backgroundColor;
+    if (!transparent(bg)) target.style.setProperty('background-color', bg, 'important');
+  });
+}
+
 function _snapshotDOMSync(glFrames) {
   // 1. Capture scroll position before any DOM mutations
   const scrollX = window.scrollX || window.pageXOffset;
@@ -1110,11 +1205,15 @@ function _snapshotDOMSync(glFrames) {
 
   // 3. Deep clone the full document, then immediately clean up the live DOM
   const clone = document.documentElement.cloneNode(true);
-  document.querySelectorAll('[data-tapko-rect-top],[data-tapko-inview],[data-tapko-sticky]').forEach(el => {
+  document.querySelectorAll('[data-tapko-rect-top],[data-tapko-inview],[data-tapko-sticky],[data-tapko-fixed]').forEach(el => {
     el.removeAttribute('data-tapko-rect-top');
     el.removeAttribute('data-tapko-inview');
     el.removeAttribute('data-tapko-sticky');
+    el.removeAttribute('data-tapko-fixed');
   });
+  _applyFixedState(clone);
+  _copyCSSOMRules(clone);
+  _applyPageBackground(clone);
   clone.querySelectorAll('[data-tapko-sticky]').forEach(el => {
     const [dx, dy] = el.getAttribute('data-tapko-sticky').split(',');
     el.style.setProperty('position', 'relative', 'important');
@@ -1754,6 +1853,8 @@ export {
   _serialiseClone,
   _snapshotDOM,
   _snapshotDOMSync,
+  _copyCSSOMRules,
+  _applyPageBackground,
   _fixParagraphNesting,
   _reducePayload,
   _canvasReadsTransparent,

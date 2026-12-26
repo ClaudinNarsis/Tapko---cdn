@@ -932,6 +932,8 @@ import debugLogger from './utils/DebugLogger.js';
           screenshotMode: this.projectData?.screenshotMode,
           placeholderText: this.projectData?.widgetSettings?.placeholderText,
           submitButtonText: this.projectData?.widgetSettings?.submitButtonText,
+          showBranding: this.projectData?.showBranding,
+          maxRecordingSeconds: this.projectData?.maxRecordingSeconds,
           anchorEl,
           anchorBasis: this.config.anchorBasis,
           surface: this.config.surface,
@@ -1227,7 +1229,8 @@ import debugLogger from './utils/DebugLogger.js';
         this.pinManager = new PinManager(this.shadowRoot, this.apiClient, {
           anchorEl: this._resolveAnchorEl(),
           anchorBasis: this.config.anchorBasis,
-          surface: this.config.surface
+          surface: this.config.surface,
+          onRetry: (queueId) => this.retryQueueItem(queueId)
         });
 
         // Initialize and fetch pins for current page
@@ -1290,6 +1293,22 @@ import debugLogger from './utils/DebugLogger.js';
           }
         });
 
+        // A comment that ran out of retries must not keep looking posted.
+        this.queueManager.on('queue:item-failed', ({ id }) => {
+          this.pinManager.setPinNotSent(id, true);
+        });
+
+        // Retry-all from the banner puts every "Not sent" pin back to normal.
+        this.queueManager.on('queue:retry-all', () => {
+          this.pinManager.getPins().forEach(({ data }) => {
+            if (data.notSent) this.pinManager.setPinNotSent(data.id, false);
+          });
+        });
+
+        // Failed comments survive in the browser queue across reloads, but the
+        // backend has never heard of them, so init() cannot redraw their pins.
+        await this._restoreFailedPins();
+
         // Listen for successful feedback submissions to update pins with backend feedbackId
         this.queueManager.on('queue:item-completed', async ({ id, feedbackId, feedbackData }) => {
           console.log('[Tapko] Queue item completed, updating pin with feedbackId:', { id, feedbackId });
@@ -1338,6 +1357,47 @@ import debugLogger from './utils/DebugLogger.js';
     }
 
     /**
+     * Redraw "Not sent" pins for comments that failed in an earlier page load,
+     * and show the failed banner again so the reviewer knows about them.
+     */
+    async _restoreFailedPins() {
+      if (!this.queueManager || !this.pinManager) return;
+      try {
+        const failed = await this.queueManager.getAll({ status: 'failed' });
+        if (!failed || failed.length === 0) return;
+
+        const here = this.pinManager._normalizeUrl(window.location.href);
+        for (const item of failed) {
+          const feedbackData = item.feedbackData;
+          const context = feedbackData && feedbackData.context;
+          if (!context || this.pinManager.getPins().has(item.id)) continue;
+          if (this.pinManager._normalizeUrl(context.pageUrl || '') !== here) continue;
+          const position = this.pinManager.buildPosition(context);
+          if (!position) continue;
+
+          await this.pinManager.createPin({
+            id: item.id,
+            queueId: item.id,
+            projectId: feedbackData.projectId,
+            pageUrl: context.pageUrl,
+            position,
+            comment: {
+              text: feedbackData.description || feedbackData.title || 'No comment text',
+              createdAt: context.timestamp || new Date().toISOString()
+            },
+            createdAt: context.timestamp || new Date().toISOString(),
+            createdInThisBrowser: true
+          });
+          this.pinManager.setPinNotSent(item.id, true);
+        }
+
+        if (this.syncIndicator) await this.syncIndicator.showFailed();
+      } catch (error) {
+        console.error('[Tapko] Failed to restore failed-comment pins:', error);
+      }
+    }
+
+    /**
      * Show queue viewer modal (NEW)
      */
     showQueueViewer() {
@@ -1368,6 +1428,7 @@ import debugLogger from './utils/DebugLogger.js';
           item.error = null;
           await this.queueManager.updateItem(itemId, item);
           await this.queueManager.updateStatus(itemId, 'pending');
+          if (this.pinManager) this.pinManager.setPinNotSent(itemId, false);
 
           // Trigger processing
           setTimeout(() => this.queueManager.processQueue(), 500);

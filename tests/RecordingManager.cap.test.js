@@ -83,6 +83,19 @@ describe('RecordingManager', () => {
       expect(MAX_DURATION_MS).toBe(60000);
     });
 
+    it('uses the plan cap passed in (Pro 120 s)', async () => {
+      const onStop = vi.fn();
+      const rm = new RecordingManager(120000);
+      rm.onStop = onStop;
+      await rm.startRecording();
+      expect(rm.getRemainingSeconds()).toBe(120);
+      vi.advanceTimersByTime(119999);
+      expect(rm.isRecording).toBe(true);
+      vi.advanceTimersByTime(1);
+      expect(rm.isRecording).toBe(false);
+      expect(onStop.mock.calls[0][0].duration).toBeLessThanOrEqual(120000);
+    });
+
     it('records without narration when the mic is denied', async () => {
       navigator.mediaDevices.getUserMedia.mockRejectedValue(new Error('denied'));
       const rm = new RecordingManager();
