@@ -181,11 +181,13 @@ describe('CommentCard — live "/" priority suggestion dropdown', () => {
     expect(closeSpy).not.toHaveBeenCalled();
   });
 
-  it('Escape closes the card as normal when the dropdown is not open', () => {
+  it('Escape discards the draft (on the second press, #137) when the dropdown is not open', () => {
     const card = makeCard();
     const closeSpy = vi.spyOn(card, 'close');
     typeText(card, 'fix this button');
 
+    keydown(card, 'Escape');
+    expect(closeSpy).not.toHaveBeenCalled();
     keydown(card, 'Escape');
     expect(closeSpy).toHaveBeenCalled();
   });

@@ -655,6 +655,13 @@ import debugLogger from './utils/DebugLogger.js';
         return;
       }
 
+      // A card with a draft arms a discard hint first; the second Esc discards
+      // (#137). Not counted toward the exit-feedback-mode presses.
+      if (!this.drawingCanvas && this.activeCard?.hasDraft()) {
+        if (this.activeCard.requestEscape()) this.activeCard = null;
+        return;
+      }
+
       this.escPressCount++;
 
       if (this.escPressCount === 1) {
@@ -917,6 +924,12 @@ import debugLogger from './utils/DebugLogger.js';
       // recorded as a dismissal.
       this.tapAnywherePrompt.hide();
       debugLogger.checkpoint('comment-card-create');
+
+      // A card holding a draft is never replaced by a stray tap (#137).
+      if (this.activeCard?.hasDraft()) {
+        this.activeCard.nudge();
+        return;
+      }
 
       // Close existing card
       if (this.activeCard) {
