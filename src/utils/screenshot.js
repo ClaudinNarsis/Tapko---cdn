@@ -475,14 +475,24 @@ let _inlineSignal = null;          // set only while a DOM capture is inlining
 let _inlineActive = 0;
 const _inlineWaiters = [];
 
-function _startInlineBudget() {
+function _startInlineBudget(signal) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => {
     console.warn(`[Tapko] DOM inlining budget (${INLINE_BUDGET_MS}ms) hit, continuing with partial inlining`);
     ctrl.abort();
   }, INLINE_BUDGET_MS);
+  // A cancelled capture (user skipped, #162) stops the asset fetches at once.
+  const onAbort = () => ctrl.abort();
+  if (signal) {
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  }
   _inlineSignal = ctrl.signal;
-  return () => { clearTimeout(timer); _inlineSignal = null; };
+  return () => {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', onAbort);
+    _inlineSignal = null;
+  };
 }
 
 /** fetch() for snapshot assets: concurrency-capped, aborted when the inline budget expires. */
@@ -1382,7 +1392,7 @@ async function captureDOMScreenshot(options = {}) {
 
   // CSS first, with its own budget: images and fonts used to share one 5 s budget and
   // starved the stylesheets, so the renderer got unstyled HTML (#121).
-  let endInlineBudget = _startInlineBudget();
+  let endInlineBudget = _startInlineBudget(options.signal);
   const fonts = { loaded: _loadedFontUrls(), bytesLeft: FONT_BUDGET_BYTES };
 
   // 4g. Inline <link rel="stylesheet"> — skip files > 200 KB to avoid bloat
@@ -1420,7 +1430,7 @@ async function captureDOMScreenshot(options = {}) {
   }));
 
   endInlineBudget();
-  endInlineBudget = _startInlineBudget();
+  endInlineBudget = _startInlineBudget(options.signal);
 
   // 4f. Inline <img> srcs as base64 (existing 512 KB per-asset cap applies)
   const imgEls = [...clone.querySelectorAll('img[src]')];
@@ -1720,6 +1730,93 @@ async function captureURLScreenshot(options = {}) {
 }
 
 /**
+ * Renderer-backed capture: URL navigation first, DOM serialization second.
+ * Returns null whenever no screenshot could be made, including when `signal`
+ * is aborted (user skipped, caller cancelled).
+ */
+async function _captureViaRenderer(options, snapshot, captureOverlay, signal) {
+  // 1. URL navigation — simplest path; Puppeteer opens the live page.
+  //    Falls back to DOM serialization if the page isn't publicly reachable
+  //    (localhost, staging behind auth, non-200 responses from the renderer).
+  //    Skipped when renderMode === 'html' (see captureScreenshot), when it
+  //    already failed for this page, or when a live canvas fills the view.
+  const skipReason = urlCaptureSkipReason(options.renderMode);
+
+  if (!skipReason) {
+    try {
+      if (captureOverlay) captureOverlay.updateStatus('Capturing page…');
+      console.log('[Tapko] Attempting URL-based screenshot');
+      return await _untilAborted(captureURLScreenshot(options), signal);
+    } catch (urlErr) {
+      if (signal?.aborted) {
+        console.warn('[Tapko] URL capture cancelled - submitting without a screenshot');
+        return null;
+      }
+      markUrlCaptureFailed(urlErr);
+      if (urlErr.name === 'TimeoutError' || urlErr.name === 'AbortError') {
+        // The renderer is slow or the caller cancelled; the DOM fallback hits the same renderer.
+        console.warn('[Tapko] URL capture gave up:', urlErr.message, '- submitting without waiting further');
+        return null;
+      }
+      console.warn('[Tapko] URL capture failed:', urlErr.message, '— falling back to DOM serialization');
+    }
+  } else {
+    console.log(`[Tapko] Skipping URL-based screenshot (${skipReason}), using DOM serialization`);
+  }
+
+  // 2. DOM serialization fallback.
+  try {
+    if (captureOverlay) captureOverlay.updateStatus('Analysing page…');
+    return await _untilAborted(captureDOMScreenshot({ ...options, snapshot }), signal);
+  } catch (domErr) {
+    if (signal?.aborted) {
+      console.warn('[Tapko] DOM screenshot cancelled - submitting without a screenshot');
+      return null;
+    }
+    if (domErr.code === 'DOM_PAYLOAD_TOO_LARGE') {
+      console.warn('[Tapko] DOM screenshot skipped — payload too large. Feedback will be submitted without a screenshot.');
+      return null;
+    }
+    console.warn('[Tapko] DOM screenshot failed:', domErr.message);
+    return null;
+  }
+}
+
+/** An AbortSignal that aborts when any of the given signals does. */
+function _anySignal(...signals) {
+  const live = signals.filter(Boolean);
+  if (live.length === 1) return live[0];
+  const ctrl = new AbortController();
+  for (const s of live) {
+    if (s.aborted) {
+      ctrl.abort(s.reason);
+      break;
+    }
+    s.addEventListener('abort', () => ctrl.abort(s.reason), { once: true });
+  }
+  return ctrl.signal;
+}
+
+/**
+ * Settle with `promise`, or reject with the signal's reason as soon as it
+ * aborts. Steps that don't watch the signal themselves (snapshot, compositing)
+ * then stop holding the user up; their late result is dropped.
+ */
+function _untilAborted(promise, signal) {
+  if (!signal) return promise;
+  promise.catch(() => {});
+  if (signal.aborted) return Promise.reject(signal.reason);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      v => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      e => { signal.removeEventListener('abort', onAbort); reject(e); }
+    );
+  });
+}
+
+/**
  * Orchestrator — priority order when a renderer URL is configured:
  *   1. URL navigation  — renderer loads the live public page directly (best quality)
  *   2. DOM serialization — renderer renders the pre-serialized HTML (private/localhost pages)
@@ -1741,6 +1838,12 @@ async function captureURLScreenshot(options = {}) {
  * reach at all. If getDisplayMedia is denied, or the display is HiDPI (where
  * getDisplayMedia crashes the GPU process), it falls back to DOM
  * serialization (step 2) instead of submitting without a screenshot.
+ *
+ * options.shadowRoot shows the blocking "Capturing Screenshot…" overlay. A few
+ * seconds in it offers a skip link (and Esc) that cancels the capture, which
+ * then resolves null (#162). options.skipLabel names that link, and
+ * options.noScreenshotNotice, when set, is shown briefly if the capture ends
+ * with no screenshot for any reason other than the user skipping it.
  */
 async function captureScreenshot(options = {}) {
   const dpr = window.devicePixelRatio || 1;
@@ -1769,51 +1872,35 @@ async function captureScreenshot(options = {}) {
     const snapshot = options.snapshot || _snapshotDOM();
     snapshot.catch(() => {});
     let captureOverlay = null;
+    let skipped = false;
+    let result = null;
     if (options.shadowRoot) {
+      // The overlay blocks the page, so after a few seconds it offers a skip
+      // link (and Esc) that cancels the capture (#162).
+      const skipCtrl = new AbortController();
+      options = { ...options, signal: _anySignal(options.signal, skipCtrl.signal) };
       captureOverlay = new ScreenshotPermissionOverlay(options.shadowRoot);
-      captureOverlay.showCapturing();
+      captureOverlay.showCapturing({
+        skipLabel: options.skipLabel,
+        onSkip: () => {
+          skipped = true;
+          console.log('[Tapko] Screenshot skipped by the user');
+          skipCtrl.abort(new DOMException('Screenshot skipped by the user', 'AbortError'));
+        }
+      });
     }
+    const signal = options.signal;
     try {
-      // 1. URL navigation — simplest path; Puppeteer opens the live page.
-      //    Falls back to DOM serialization if the page isn't publicly reachable
-      //    (localhost, staging behind auth, non-200 responses from the renderer).
-      //    Skipped when renderMode === 'html' (see doc comment above), when it
-      //    already failed for this page, or when a live canvas fills the view.
-      const skipReason = urlCaptureSkipReason(options.renderMode);
-
-      if (!skipReason) {
-        try {
-          if (captureOverlay) captureOverlay.updateStatus('Capturing page…');
-          console.log('[Tapko] Attempting URL-based screenshot');
-          return await captureURLScreenshot(options);
-        } catch (urlErr) {
-          markUrlCaptureFailed(urlErr);
-          if (urlErr.name === 'TimeoutError' || urlErr.name === 'AbortError') {
-            // The renderer is slow or the caller cancelled; the DOM fallback hits the same renderer.
-            console.warn('[Tapko] URL capture gave up:', urlErr.message, '- submitting without waiting further');
-            return null;
-          }
-          console.warn('[Tapko] URL capture failed:', urlErr.message, '— falling back to DOM serialization');
-        }
-      } else {
-        console.log(`[Tapko] Skipping URL-based screenshot (${skipReason}), using DOM serialization`);
-      }
-
-      // 2. DOM serialization fallback.
-      try {
-        if (captureOverlay) captureOverlay.updateStatus('Analysing page…');
-        return await captureDOMScreenshot({ ...options, snapshot });
-      } catch (domErr) {
-        if (domErr.code === 'DOM_PAYLOAD_TOO_LARGE') {
-          console.warn('[Tapko] DOM screenshot skipped — payload too large. Feedback will be submitted without a screenshot.');
-          return null;
-        }
-        console.warn('[Tapko] DOM screenshot failed:', domErr.message);
-        return null;
-      }
+      result = await _captureViaRenderer(options, snapshot, captureOverlay, signal);
+      return result;
     } finally {
       if (captureOverlay) {
-        captureOverlay.hide();
+        // Tell the user when the capture gave up on its own; a skip they chose needs no notice.
+        if (!result && !skipped && options.noScreenshotNotice) {
+          captureOverlay.showNotice(options.noScreenshotNotice);
+        } else {
+          captureOverlay.hide();
+        }
         captureOverlay = null;
       }
     }
