@@ -148,3 +148,19 @@ describe('queue — deferred screenshot capture', () => {
     expect(api.submitFeedback.mock.calls[0][0].assets.screenshot).toBeUndefined();
   });
 });
+
+describe('FeedbackQueueManager run with earlier failures (#167)', () => {
+  it('emits has-failed, not all-completed', async () => {
+    const q = new FeedbackQueueManager(makeApi(), { autoCleanup: false });
+    await q.init();
+    const old = await q.enqueue(feedback());
+    await q.updateStatus(old, 'failed', 'boom');
+    await q.enqueue(feedback({ idempotencyKey: 'k2' }));
+    // the mock db's count() ignores the status filter
+    q.getQueueStats = async () => ({ failed: (await q.getAll({ status: 'failed' })).length });
+    const seen = [];
+    for (const e of ['queue:has-failed', 'queue:all-completed']) q.on(e, () => seen.push(e));
+    await q.processQueue();
+    expect(seen).toEqual(['queue:has-failed']);
+  });
+});

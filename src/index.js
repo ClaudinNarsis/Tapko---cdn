@@ -806,7 +806,13 @@ import debugLogger from './utils/DebugLogger.js';
             this._exitFeedbackMode();
           },
           this.shadowRoot,
-          { alwaysOn: this._isAlwaysOn() }
+          {
+            alwaysOn: this._isAlwaysOn(),
+            // The pins' round is fetched fresh; projectData may be a session-restored copy.
+            getRound: () => (this.projectData?.widgetSettings?.showRound === false
+              ? null
+              : this.pinManager?.currentRound ?? this.projectData?.currentRound),
+          }
         );
 
         // Dispatch event
@@ -976,7 +982,7 @@ import debugLogger from './utils/DebugLogger.js';
           }
           // Restore snackbar when comment card is closed
           if (this.feedbackOverlay && this.feedbackOverlay.snackbar) {
-            this.feedbackOverlay.snackbar.show('Feedback mode ON', {
+            this.feedbackOverlay.snackbar.show(this.feedbackOverlay.label, {
               type: 'error',
               showExitButton: true,
               onExit: () => this._exitFeedbackMode()
@@ -1311,13 +1317,6 @@ import debugLogger from './utils/DebugLogger.js';
           this.pinManager.setPinNotSent(id, true);
         });
 
-        // Retry-all from the banner puts every "Not sent" pin back to normal.
-        this.queueManager.on('queue:retry-all', () => {
-          this.pinManager.getPins().forEach(({ data }) => {
-            if (data.notSent) this.pinManager.setPinNotSent(data.id, false);
-          });
-        });
-
         // Failed comments survive in the browser queue across reloads, but the
         // backend has never heard of them, so init() cannot redraw their pins.
         await this._restoreFailedPins();
@@ -1325,6 +1324,9 @@ import debugLogger from './utils/DebugLogger.js';
         // Listen for successful feedback submissions to update pins with backend feedbackId
         this.queueManager.on('queue:item-completed', async ({ id, feedbackId, feedbackData }) => {
           console.log('[Tapko] Queue item completed, updating pin with feedbackId:', { id, feedbackId });
+
+          // A retried comment keeps its "Not sent" mark until it gets here.
+          this.pinManager.setPinNotSent(id, false);
 
           if (!feedbackId) {
             console.warn('[Tapko] No feedbackId provided, pin will keep queue ID');
@@ -1436,12 +1438,14 @@ import debugLogger from './utils/DebugLogger.js';
 
       try {
         const item = await this.queueManager.getById(itemId);
-        if (item) {
+        // The pin keeps its Retry button until the send succeeds, so ignore
+        // a second tap while the item is already queued or sending.
+        if (item && item.status === 'failed') {
+          this.syncIndicator?.showRetrying(1);
           item.attempts = 0;
           item.error = null;
           await this.queueManager.updateItem(itemId, item);
           await this.queueManager.updateStatus(itemId, 'pending');
-          if (this.pinManager) this.pinManager.setPinNotSent(itemId, false);
 
           // Trigger processing
           setTimeout(() => this.queueManager.processQueue(), 500);

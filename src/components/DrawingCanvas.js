@@ -579,6 +579,7 @@ class DrawingCanvas {
 
       // Handle Enter key to confirm
       this.textInput.addEventListener('keydown', (e) => {
+        if (e.isComposing || e.keyCode === 229) return; // IME owns the key
         if (e.key === 'Enter') {
           e.preventDefault();
           this._finalizeTextInput();

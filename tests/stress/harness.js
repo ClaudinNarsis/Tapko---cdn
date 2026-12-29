@@ -162,9 +162,16 @@ const results = [];
     const ts = Date.now();
     if (SCENARIO === 'annotate') {
       // "Attach annotations" captures first, then opens the drawing canvas.
-      const btn = shadow().locator('button', { hasText: /annotation/i }).first();
-      if (await btn.count()) { await btn.click(); await page.waitForTimeout(15000); await page.screenshot({ path: path.join(OUT, `annotate-${i}.png`) }); }
-      results.push({ i, target, sy, annotateScreenshot: `annotate-${i}.png` });
+      // The card button is labelled "Draw" (or "Edit drawing"); older builds said "annotation" (#132).
+      const btn = shadow().locator('button', { hasText: /draw|annotation/i }).first();
+      let annotateScreenshot = null;
+      if (await btn.count()) {
+        await btn.click(); await page.waitForTimeout(15000);
+        const file = `annotate-${i}.png`;
+        await page.screenshot({ path: path.join(OUT, file) });
+        annotateScreenshot = fs.existsSync(path.join(OUT, file)) ? file : null;
+      } else log(`#${i} WARN no Draw/annotation button found`);
+      results.push({ i, target, sy, annotateScreenshot });
       // Escape only closes the drawing canvas and restores the card, so the next
       // comment's textarea fill hit a hidden card (#132). Close everything instead.
       await page.evaluate(() => { window.Tapko.closeAll && window.Tapko.closeAll(); window.Tapko.exitFeedbackMode(); }).catch(() => {});
