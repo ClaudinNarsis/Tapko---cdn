@@ -283,13 +283,18 @@ class FeedbackQueueManager {
 
     try {
       // Get all pending items, sorted by creation time (FIFO)
-      let batch = await this.db.getAll({ index: 'status', value: 'pending' });
+      const allPending = await this.db.getAll({ index: 'status', value: 'pending' });
 
-      if (batch.length === 0) {
+      if (allPending.length === 0) {
         console.log('[FeedbackQueue] No pending items');
         this.emit('queue:empty');
         return;
       }
+
+      // Items waiting out their retry back-off stay pending but are skipped
+      // until due; the cycle scheduled below checks again.
+      const now = Date.now();
+      let batch = allPending.filter(item => this._isDue(item, now));
 
       // Items enqueued while this run is busy are picked up right after the
       // current batch (no 5s re-poll). Retries of failed items are not in the
@@ -315,7 +320,7 @@ class FeedbackQueueManager {
         }
 
         const pending = await this.db.getAll({ index: 'status', value: 'pending' });
-        batch = pending.filter(item => !seen.has(item.id));
+        batch = pending.filter(item => !seen.has(item.id) && this._isDue(item, Date.now()));
       }
 
       console.log('[FeedbackQueue] All items processed');
@@ -340,6 +345,11 @@ class FeedbackQueueManager {
         this.emit('queue:has-failed');
       }
     }
+  }
+
+  /** True when the item is not waiting out a retry back-off. */
+  _isDue(item, now = Date.now()) {
+    return !item.nextAttemptAt || item.nextAttemptAt <= now;
   }
 
   /**
@@ -526,6 +536,7 @@ class FeedbackQueueManager {
 
         console.log(`[FeedbackQueue] Will retry item ${item.id} in ${backoffDelay}ms (attempt ${item.attempts}/${this.config.maxRetries})`);
 
+        item.nextAttemptAt = Date.now() + backoffDelay;
         await this.updateItem(item.id, item);
         await this.updateStatus(item.id, 'pending', error.message);
 
@@ -644,6 +655,7 @@ class FeedbackQueueManager {
     for (const item of failedItems) {
       // Reset attempts and status
       item.attempts = 0;
+      item.nextAttemptAt = null;
       item.error = null;
       await this.updateItem(item.id, item);
       await this.updateStatus(item.id, 'pending');
