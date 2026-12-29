@@ -542,7 +542,6 @@ class PinManager {
       if (retryBtn) retryBtn.addEventListener('click', () => {
         const queueId = pinData.queueId || pinData.id;
         if (this.onRetry) this.onRetry(queueId);
-        this.setPinNotSent(pinData.id, false);
         card.remove();
       });
     }
