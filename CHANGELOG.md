@@ -2,6 +2,15 @@
 
 All notable changes to Tapko CDN Widget are documented here.
 
+## [4.10.0.0] - 2026-12-28
+
+### Added
+- A few seconds into a slow screenshot, a "Send without screenshot" link (and Esc) lets the person send the comment without waiting
+- A short notice when a comment is sent without a screenshot because the capture failed
+
+### Fixed
+- A half-written comment is no longer lost to a stray tap elsewhere on the page. Esc on a card with a draft asks for a second press before discarding
+
 ## [4.9.0.0] - 2026-12-18
 
 ### Added
