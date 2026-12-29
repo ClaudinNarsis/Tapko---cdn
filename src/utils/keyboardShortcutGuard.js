@@ -44,9 +44,21 @@ export function isTextEntryFocused(shadowRoot) {
  */
 export function installKeyboardShortcutGuard(target, getShadowRoot) {
   const stopIfFocusInsideWidget = (e) => {
-    if (isTextEntryFocused(getShadowRoot())) {
-      e.stopImmediatePropagation();
-    }
+    const root = getShadowRoot();
+    if (!isTextEntryFocused(root)) return;
+    e.stopImmediatePropagation();
+
+    // Stopping here also keeps the event from the widget's own field, so hand
+    // that field a copy. composed:false keeps the copy inside the shadow root,
+    // out of reach of host listeners (and of this one).
+    const field = root.activeElement;
+    if (e.type !== 'keydown' || field.getRootNode() !== root) return;
+    const { key, code, keyCode, shiftKey, ctrlKey, metaKey, altKey, repeat, isComposing } = e;
+    const copy = new KeyboardEvent('keydown', {
+      key, code, keyCode, shiftKey, ctrlKey, metaKey, altKey, repeat, isComposing,
+      bubbles: true, cancelable: true, composed: false
+    });
+    if (!field.dispatchEvent(copy)) e.preventDefault();
   };
 
   target.addEventListener('keydown', stopIfFocusInsideWidget, true);
