@@ -394,6 +394,11 @@ class CommentCard {
       textarea.addEventListener('keydown', (e) => {
         e.stopPropagation();
 
+        // Enter/Esc/Tab belong to the IME while it is composing (CJK etc.).
+        // 229 covers Safari, which sends the confirming Enter with
+        // isComposing already false (#153).
+        if (e.isComposing || e.keyCode === 229) return;
+
         // While the priority-suggestion dropdown is open, it owns Escape,
         // Tab/Enter, and the arrow keys — closing/accepting/navigating the
         // dropdown takes priority over the textarea's own shortcuts for the
