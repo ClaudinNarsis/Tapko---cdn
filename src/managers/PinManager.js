@@ -17,12 +17,26 @@ import { fromAnchorCoords, readAnchorCoords } from '../utils/anchorCoords.js';
 // Statuses meaning the feedback is done; their pins are not drawn.
 const FINISHED_STATUSES = new Set(['resolved', 'closed']);
 
+// Pins whose anchors are closer than this (viewport px) share one marker.
+const GROUP_DISTANCE_PX = 16;
+
+const STATUS_LABELS = {
+  'pending': 'Pending',
+  'needs_clarification': 'Needs Clarification',
+  'in_progress': 'In Progress',
+  'resolved': 'Resolved',
+  'closed': 'Closed',
+  'open': 'Open'
+};
+
 class PinManager {
   constructor(shadowRoot, apiClient, options = {}) {
     this.shadowRoot = shadowRoot;
     this.apiClient = apiClient;
     this.pinStorage = new PinStorage();
     this.pins = new Map(); // In-memory registry: id -> { data, element }
+    this._groups = new Map(); // Overlapping pins: first pin's id -> member ids
+    this._groupList = null; // Open group list, if any
     this.initialized = false;
     this.hiddenFeedbackStats = null; // Stats about hidden feedbacks
     this.currentDeviceInfo = null; // Current device info
@@ -51,7 +65,7 @@ class PinManager {
     const pin = this.pins.get(pinId);
     if (!pin) return false;
     pin.data.notSent = !!notSent;
-    pin.element.classList.toggle(`${CONFIG.CLASS_PREFIX}not-sent`, !!notSent);
+    this.updateAllPinPositions();
     return true;
   }
 
@@ -360,6 +374,7 @@ class PinManager {
 
       // Attach click handler
       this._attachPinClickHandler(pinElement, pinData);
+      this.updateAllPinPositions();
 
       console.log('[PinManager] Pin rendered:', pinData.id, 'visible:', this.isPinsVisible);
     } catch (error) {
@@ -390,82 +405,241 @@ class PinManager {
   }
 
   /**
-   * Update all pin positions (called on scroll/resize)
+   * Update all pin positions (called on scroll/resize), then regroup the ones
+   * that overlap at those positions.
    */
   updateAllPinPositions() {
-    this.pins.forEach(({ data, element }) => {
-      const position = this._calculatePinPosition(data);
+    // Read every position before writing any, so anchored mode reflows once.
+    const placed = [...this.pins].map(([id, pin]) => [id, this._calculatePinPosition(pin.data)]);
+
+    placed.forEach(([id, position]) => {
       // Anchored positions are null until the anchor has layout (an image that
       // has not painted yet). Leaving the pin where it is beats moving it to
       // NaN, and the next scroll/resize frame will place it.
       if (!position) return;
+      const { element } = this.pins.get(id);
       element.style.left = `${position.left}px`;
       element.style.top = `${position.top}px`;
     });
+
+    this._groupPins(placed);
   }
 
   /**
-   * Attach click handler to pin element
+   * Collapse overlapping pins into the first one, which gets a count. Distance
+   * is measured from that first pin only, so a chain of close pins on a dense
+   * page does not merge into one giant group.
+   * @param {Array} placed - [pinId, {left, top}|null] in render order
+   * @private
+   */
+  _groupPins(placed) {
+    const groups = [];
+    placed.forEach(([id, position]) => {
+      const group = position && groups.find(g => g.position &&
+        Math.hypot(g.position.left - position.left, g.position.top - position.top) <= GROUP_DISTANCE_PX);
+      if (group) group.ids.push(id);
+      else groups.push({ position, ids: [id] });
+    });
+
+    this._groups.clear();
+    groups.forEach(({ ids }) => {
+      const grouped = ids.length > 1;
+      if (grouped) this._groups.set(ids[0], ids);
+      // A failed comment must stay visible on the marker that hides it.
+      const notSent = ids.some(id => this.pins.get(id).data.notSent);
+
+      ids.forEach((id, index) => {
+        const { element } = this.pins.get(id);
+        const isMarker = grouped && index === 0;
+        element.style.display = this.isPinsVisible && index === 0 ? 'block' : 'none';
+        element.classList.toggle(`${CONFIG.CLASS_PREFIX}pin-group`, isMarker);
+        element.classList.toggle(`${CONFIG.CLASS_PREFIX}not-sent`, index === 0 && notSent);
+        const count = isMarker ? String(ids.length) : '';
+        if (element.textContent !== count) element.textContent = count;
+        if (isMarker) {
+          element.setAttribute('role', 'button');
+          element.setAttribute('tabindex', '0');
+          element.setAttribute('aria-label', `${ids.length} comments${notSent ? ', some not sent' : ''}`);
+        } else {
+          ['role', 'tabindex', 'aria-label'].forEach(name => element.removeAttribute(name));
+        }
+      });
+    });
+
+    // The list is a snapshot: close it once its group is no longer the same.
+    const list = this._groupList;
+    if (list && (!this.isPinsVisible || String(this._groups.get(list.seedId)) !== list.members)) {
+      list.close();
+    }
+  }
+
+  /**
+   * Attach click and keyboard handlers to a pin element
    * @param {HTMLElement} pinElement - Pin DOM element
    * @param {Object} pinData - Pin data object
    * @private
    */
   _attachPinClickHandler(pinElement, pinData) {
-    pinElement.addEventListener('click', (event) => {
+    const open = (event) => {
       event.stopPropagation();
       event.preventDefault();
-      this.showPinDetail(pinData);
+      if (this._groups.has(pinData.id)) this.showPinGroup(pinData.id);
+      else this.showPinDetail(pinData);
+    };
+    pinElement.addEventListener('click', open);
+    // Only group markers are focusable, so this never fires for a single pin.
+    pinElement.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') open(event);
     });
+  }
+
+  /**
+   * Show the list of comments behind a group marker
+   * @param {string} seedId - Id of the pin carrying the marker
+   */
+  showPinGroup(seedId) {
+    const ids = this._groups.get(seedId);
+    if (!ids) return;
+
+    const prefix = CONFIG.CLASS_PREFIX;
+    const items = ids.map(id => {
+      const { data } = this.pins.get(id);
+      return { data, ...this._statusInfo(data) };
+    });
+
+    const card = createElement('div', `${prefix}pin-detail ${prefix}pin-group-list`);
+    card.innerHTML = `
+      <div class="${prefix}pin-detail-header">
+        <div class="${prefix}pin-detail-meta">
+          <span class="${prefix}pin-detail-date">${ids.length} comments</span>
+          <select class="${prefix}pin-group-filter" aria-label="Filter by status">
+            <option value="">All statuses</option>
+          </select>
+        </div>
+        <button class="${prefix}pin-detail-close" aria-label="Close">×</button>
+      </div>
+      <ul class="${prefix}pin-group-items"></ul>
+    `;
+
+    const filter = card.querySelector('select');
+    new Map(items.map(item => [item.key, item.label])).forEach((label, key) => {
+      filter.add(new Option(label, key));
+    });
+
+    const list = card.querySelector('ul');
+    const rows = items.map(({ data, key, label }) => {
+      const row = createElement('li');
+      const button = createElement('button', `${prefix}pin-group-item`);
+      button.type = 'button';
+      const text = createElement('span', `${prefix}pin-group-text`);
+      text.textContent = String(data.comment.text).trim().split('\n')[0];
+      const status = createElement('span', `${prefix}pin-detail-status ${prefix}pin-detail-status-${key}`);
+      status.textContent = label;
+      const date = createElement('span', `${prefix}pin-detail-date`);
+      date.textContent = new Date(data.comment.createdAt).toLocaleDateString();
+      button.append(text, status, date);
+      button.addEventListener('click', () => {
+        this.showPinDetail(data, this.pins.get(seedId)?.data);
+        this.shadowRoot.querySelector(`.${prefix}pin-detail-close`)?.focus();
+      });
+      row.appendChild(button);
+      list.appendChild(row);
+      return { row, key };
+    });
+
+    filter.addEventListener('change', () => {
+      rows.forEach(({ row, key }) => { row.hidden = !!filter.value && key !== filter.value; });
+    });
+
+    const close = this._openPopup(card, this.pins.get(seedId).data);
+    this._groupList = {
+      seedId,
+      members: String(ids),
+      close: () => { this._groupList = null; close(); }
+    };
+    this.pins.get(seedId).element.setAttribute('aria-expanded', 'true');
+    list.querySelector('button').focus();
   }
 
   /**
    * Show pin detail card/popup
    * @param {Object} pinData - Pin data object
+   * @param {Object} anchorData - Pin to place the card beside (the group marker
+   *   when opened from a group list)
    */
-  showPinDetail(pinData) {
+  showPinDetail(pinData, anchorData = pinData) {
     console.log('[PinManager] Showing pin detail:', pinData.id);
+    this._openPopup(this._createPinDetailCard(pinData), anchorData);
+  }
 
-    // Create a simple detail popup
-    const existingDetail = this.shadowRoot.querySelector(`.${CONFIG.CLASS_PREFIX}pin-detail`);
-    if (existingDetail) {
-      if (existingDetail._outsideClickHandler) {
-        document.removeEventListener('click', existingDetail._outsideClickHandler);
+  /**
+   * Put a card beside a pin, replacing any open one.
+   * @param {HTMLElement} card
+   * @param {Object} anchorData - Pin data to position against
+   * @returns {Function} closes the card
+   * @private
+   */
+  _openPopup(card, anchorData) {
+    const existing = this.shadowRoot.querySelector(`.${CONFIG.CLASS_PREFIX}pin-detail`);
+    if (existing) {
+      if (existing._outsideClickHandler) {
+        document.removeEventListener('click', existing._outsideClickHandler);
       }
-      existingDetail.remove();
+      existing.remove();
     }
+    this._groupList = null;
+    this.pins.forEach(({ element }) => element.removeAttribute('aria-expanded'));
 
-    const detailCard = this._createPinDetailCard(pinData);
-    this.shadowRoot.appendChild(detailCard);
+    this.shadowRoot.appendChild(card);
 
     // Position near the pin
-    this._positionDetailCard(detailCard, pinData);
+    this._positionDetailCard(card, anchorData);
+
+    const close = () => {
+      card.remove();
+      document.removeEventListener('click', close);
+      this.pins.get(anchorData.id)?.element.removeAttribute('aria-expanded');
+    };
 
     // Prevent clicks inside the card from reaching the document outside-click handler.
     // In shadow DOM, event.target is retargeted to the shadow host at the document level,
-    // so detailCard.contains(event.target) always returns false — the card would close
+    // so card.contains(event.target) always returns false — the card would close
     // on every internal click without this stopPropagation guard.
-    detailCard.addEventListener('click', (e) => e.stopPropagation());
+    card.addEventListener('click', (e) => e.stopPropagation());
 
-    // Add close handler
-    const closeBtn = detailCard.querySelector(`.${CONFIG.CLASS_PREFIX}pin-detail-close`);
-    if (closeBtn) {
-      closeBtn.addEventListener('click', () => {
-        console.log('[PinManager] Detail card closed via × button');
-        detailCard.remove();
-        document.removeEventListener('click', outsideClickHandler);
-      });
-    }
+    // Escape closes this card only, not feedback mode. The edit textarea has
+    // its own Escape.
+    card.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || e.target.tagName === 'TEXTAREA') return;
+      e.stopPropagation();
+      close();
+      this.pins.get(anchorData.id)?.element.focus();
+    });
+
+    const closeBtn = card.querySelector(`.${CONFIG.CLASS_PREFIX}pin-detail-close`);
+    if (closeBtn) closeBtn.addEventListener('click', close);
 
     // Close on outside click — only fires for clicks outside the card (due to stopPropagation above)
-    const outsideClickHandler = (event) => {
-      console.log('[PinManager] Outside click detected, closing detail card');
-      detailCard.remove();
-      document.removeEventListener('click', outsideClickHandler);
-    };
-    detailCard._outsideClickHandler = outsideClickHandler;
+    card._outsideClickHandler = close;
     setTimeout(() => {
-      document.addEventListener('click', outsideClickHandler);
+      if (card.isConnected) document.addEventListener('click', close);
     }, 100);
+
+    return close;
+  }
+
+  /**
+   * Status shown for a pin: class suffix and label ("Not sent" wins).
+   * status comes from the API/cache, so only known values become a class name.
+   * @private
+   */
+  _statusInfo(pinData) {
+    if (pinData.notSent === true) return { key: 'not_sent', label: 'Not sent' };
+    const status = String(pinData.status || 'pending');
+    if (Object.prototype.hasOwnProperty.call(STATUS_LABELS, status)) {
+      return { key: status, label: STATUS_LABELS[status] };
+    }
+    return { key: 'unknown', label: status.charAt(0).toUpperCase() + status.slice(1) };
   }
 
   /**
@@ -485,27 +659,9 @@ class PinManager {
     const card = createElement('div', `${CONFIG.CLASS_PREFIX}pin-detail`);
 
     const createdDate = new Date(pinData.comment.createdAt).toLocaleDateString();
-    // status comes from the API/cache: only known values become a class name,
-    // and anything else is escaped before it reaches innerHTML.
-    const status = String(pinData.status || 'pending');
-
-    const statusLabels = {
-      'pending': 'Pending',
-      'needs_clarification': 'Needs Clarification',
-      'in_progress': 'In Progress',
-      'resolved': 'Resolved',
-      'closed': 'Closed',
-      'open': 'Open'
-    };
-
     const isNotSent = pinData.notSent === true;
-    const isKnownStatus = Object.prototype.hasOwnProperty.call(statusLabels, status);
-    const statusClass = isNotSent ? 'not_sent' : (isKnownStatus ? status : 'unknown');
-    const statusLabel = isNotSent
-      ? 'Not sent'
-      : (isKnownStatus
-        ? statusLabels[status]
-        : this._escapeHTML(status.charAt(0).toUpperCase() + status.slice(1)));
+    const { key: statusClass, label } = this._statusInfo(pinData);
+    const statusLabel = this._escapeHTML(label);
     const editedBadge = pinData.editedAt
       ? `<span class="${CONFIG.CLASS_PREFIX}pin-detail-edited">Edited</span>`
       : '';
@@ -801,6 +957,7 @@ class PinManager {
       console.log('[PinManager] Removing draft pin:', pinId);
       pin.element.remove();
       this.pins.delete(pinId);
+      this.updateAllPinPositions();
     }
   }
 
@@ -816,6 +973,7 @@ class PinManager {
       if (pin) {
         pin.element.remove();
         this.pins.delete(pinId);
+        this.updateAllPinPositions();
       }
 
       // Delete from storage
@@ -854,6 +1012,7 @@ class PinManager {
   async refreshForUrl(pageUrl) {
     this.pins.forEach(({ element }) => element.remove());
     this.pins.clear();
+    this.updateAllPinPositions();
     this.initialized = false;
     await this.init(this._projectId, pageUrl);
   }
@@ -869,6 +1028,7 @@ class PinManager {
         element.remove();
       });
       this.pins.clear();
+      this.updateAllPinPositions();
 
       // Clear storage
       await this.pinStorage.clearAll();
@@ -886,9 +1046,7 @@ class PinManager {
    */
   show() {
     this.isPinsVisible = true;
-    this.pins.forEach(({ element }) => {
-      element.style.display = 'block';
-    });
+    this.updateAllPinPositions();
     console.log('[PinManager] Pins shown');
   }
 
@@ -897,9 +1055,7 @@ class PinManager {
    */
   hide() {
     this.isPinsVisible = false;
-    this.pins.forEach(({ element }) => {
-      element.style.display = 'none';
-    });
+    this.updateAllPinPositions();
     console.log('[PinManager] Pins hidden');
   }
 

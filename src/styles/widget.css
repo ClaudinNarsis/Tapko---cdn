@@ -706,6 +706,79 @@
   margin-right: 8px;
 }
 
+/* Overlapping pins collapsed into one marker with a count */
+.dtc-comment-pin.dtc-pin-group {
+  width: 16px;
+  height: 16px;
+  margin-left: -10px;
+  margin-top: -10px;
+  color: #ffffff;
+  font: 700 10px/16px system-ui, -apple-system, sans-serif;
+  text-align: center;
+}
+
+.dtc-comment-pin.dtc-pin-group.dtc-not-sent {
+  color: #dc2626;
+}
+
+.dtc-comment-pin.dtc-pin-group:focus-visible {
+  outline: 3px solid #f59e0b;
+  outline-offset: 2px;
+}
+
+.dtc-pin-group-list {
+  width: 300px;
+}
+
+.dtc-pin-group-filter {
+  font: inherit;
+  font-size: 12px;
+  color: #111827;
+  background: #ffffff;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  padding: 2px 4px;
+}
+
+.dtc-pin-group-items {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: min(280px, 50vh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.dtc-pin-group-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #111827;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.dtc-pin-group-item:hover,
+.dtc-pin-group-item:focus-visible {
+  background: #eef2ff;
+}
+
+.dtc-pin-group-text {
+  flex-basis: 100%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 13px;
+}
+
 /* Draft pin (temporary, shown during comment creation) */
 .dtc-comment-pin.dtc-draft {
   opacity: 0.7;
