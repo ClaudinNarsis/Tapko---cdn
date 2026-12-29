@@ -140,6 +140,7 @@ class PinManager {
           backendFeedbacks = response.data.feedbacks;
           // Absent from an older backend: 1 keeps every round visible.
           currentRound = response.data.currentRound || 1;
+          this.currentRound = response.data.currentRound;
           console.log(`[PinManager] Fetched ${backendFeedbacks.length} feedbacks from backend`);
         }
       } catch (error) {

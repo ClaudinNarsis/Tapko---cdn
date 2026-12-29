@@ -806,7 +806,13 @@ import debugLogger from './utils/DebugLogger.js';
             this._exitFeedbackMode();
           },
           this.shadowRoot,
-          { alwaysOn: this._isAlwaysOn() }
+          {
+            alwaysOn: this._isAlwaysOn(),
+            // The pins' round is fetched fresh; projectData may be a session-restored copy.
+            getRound: () => (this.projectData?.widgetSettings?.showRound === false
+              ? null
+              : this.pinManager?.currentRound ?? this.projectData?.currentRound),
+          }
         );
 
         // Dispatch event
@@ -976,7 +982,7 @@ import debugLogger from './utils/DebugLogger.js';
           }
           // Restore snackbar when comment card is closed
           if (this.feedbackOverlay && this.feedbackOverlay.snackbar) {
-            this.feedbackOverlay.snackbar.show('Feedback mode ON', {
+            this.feedbackOverlay.snackbar.show(this.feedbackOverlay.label, {
               type: 'error',
               showExitButton: true,
               onExit: () => this._exitFeedbackMode()
