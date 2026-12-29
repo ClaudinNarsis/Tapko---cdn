@@ -132,11 +132,14 @@ class PinManager {
 
       // 1. Fetch all feedbacks from backend
       let backendFeedbacks = [];
+      let currentRound = 1;
 
       try {
         const response = await this.apiClient.getFeedbacks({ projectId });
         if (response && response.data && response.data.feedbacks) {
           backendFeedbacks = response.data.feedbacks;
+          // Absent from an older backend: 1 keeps every round visible.
+          currentRound = response.data.currentRound || 1;
           console.log(`[PinManager] Fetched ${backendFeedbacks.length} feedbacks from backend`);
         }
       } catch (error) {
@@ -164,8 +167,11 @@ class PinManager {
       // "done" statuses (the MCP list_feedback hides them by default too);
       // leaving them on the page buries what is still open and confuses
       // reviewers about what needs attention.
+      // Earlier feedback rounds are not drawn either; they stay in the dashboard.
+      // Feedback from before rounds has no `round` and counts as Round 1.
       const openFeedbacksForPage = feedbacksForPage.filter(
         feedback => !FINISHED_STATUSES.has(feedback.status)
+          && (feedback.round || 1) >= currentRound
       );
 
       // 3. Filter feedbacks based on device compatibility.
