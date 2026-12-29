@@ -143,4 +143,19 @@ describe('PinManager grouping', () => {
     pm.hide();
     expect(list(host)).toBeNull();
   });
+
+  it('closes the list when a member becomes Not sent', () => {
+    const { pm, host } = make([[100, 100], [100, 100]]);
+    el(pm, 'p0').click();
+    pm.setPinNotSent('p1', true);
+    expect(list(host)).toBeNull();
+  });
+
+  it('closing with × returns focus to the marker', () => {
+    const { pm, host } = make([[100, 100], [100, 100]]);
+    el(pm, 'p0').click();
+    list(host).querySelectorAll('li button')[1].click();
+    host.querySelector('.dtc-pin-detail-close').click();
+    expect(document.activeElement).toBe(el(pm, 'p0'));
+  });
 });

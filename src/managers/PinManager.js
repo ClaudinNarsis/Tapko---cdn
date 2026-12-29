@@ -466,11 +466,16 @@ class PinManager {
       });
     });
 
-    // The list is a snapshot: close it once its group is no longer the same.
+    // The list is a snapshot: close it once its group or a send state changes.
     const list = this._groupList;
-    if (list && (!this.isPinsVisible || String(this._groups.get(list.seedId)) !== list.members)) {
+    if (list && (!this.isPinsVisible || this._groupSignature(list.seedId) !== list.signature)) {
       list.close();
     }
+  }
+
+  /** Members and send states of a group, to tell when an open list is stale. */
+  _groupSignature(seedId) {
+    return String((this._groups.get(seedId) || []).map(id => `${id}:${!!this.pins.get(id).data.notSent}`));
   }
 
   /**
@@ -554,7 +559,7 @@ class PinManager {
     const close = this._openPopup(card, this.pins.get(seedId).data);
     this._groupList = {
       seedId,
-      members: String(ids),
+      signature: this._groupSignature(seedId),
       close: () => { this._groupList = null; close(); }
     };
     this.pins.get(seedId).element.setAttribute('aria-expanded', 'true');
@@ -607,17 +612,22 @@ class PinManager {
     // on every internal click without this stopPropagation guard.
     card.addEventListener('click', (e) => e.stopPropagation());
 
+    // × and Escape hand focus back to the marker (single pins aren't focusable).
+    const dismiss = () => {
+      close();
+      this.pins.get(anchorData.id)?.element.focus();
+    };
+
     // Escape closes this card only, not feedback mode. The edit textarea has
     // its own Escape.
     card.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || e.target.tagName === 'TEXTAREA') return;
       e.stopPropagation();
-      close();
-      this.pins.get(anchorData.id)?.element.focus();
+      dismiss();
     });
 
     const closeBtn = card.querySelector(`.${CONFIG.CLASS_PREFIX}pin-detail-close`);
-    if (closeBtn) closeBtn.addEventListener('click', close);
+    if (closeBtn) closeBtn.addEventListener('click', dismiss);
 
     // Close on outside click — only fires for clicks outside the card (due to stopPropagation above)
     card._outsideClickHandler = close;
