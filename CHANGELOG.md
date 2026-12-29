@@ -5,6 +5,7 @@ All notable changes to Tapko CDN Widget are documented here.
 ## [4.11.0.0] - 2026-12-29
 
 ### Added
+- The feedback mode bar shows the round number, for example "Feedback mode ON · Round 2". It can be turned off in project settings
 - Comment pins that overlap are grouped into one marker with a count. Click it to see the list and filter by status
 
 ### Changed
