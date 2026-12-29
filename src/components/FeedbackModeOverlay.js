@@ -38,6 +38,7 @@ class FeedbackModeOverlay {
     // On an always-on surface the mode can never be off, so there is no state
     // to announce and nothing to exit to: no tint, no border, no snackbar.
     this.alwaysOn = options.alwaysOn === true;
+    this.getRound = options.getRound;
 
     // Create overlay container
     this.overlay = createElement('div', `${CONFIG.CLASS_PREFIX}feedback-overlay`);
@@ -69,7 +70,7 @@ class FeedbackModeOverlay {
       this.overlay.classList.add(`${CONFIG.CLASS_PREFIX}visible`);
       // Show initial message with integrated exit button
       if (this.snackbar) {
-        this.snackbar.show('Feedback mode ON', {
+        this.snackbar.show(this.label, {
           type: 'error',
           showExitButton: true,
           onExit: this.onExit
@@ -78,6 +79,12 @@ class FeedbackModeOverlay {
     });
 
     return this.overlay;
+  }
+
+  /** Read on every show, so a round that arrives later is picked up. */
+  get label() {
+    const round = this.getRound?.();
+    return round ? `Feedback mode ON · Round ${round}` : 'Feedback mode ON';
   }
 
   /**
@@ -158,7 +165,7 @@ class FeedbackModeOverlay {
       this.snackbar.show('Drawing mode — Press Done when finished', { type: 'info' });
     } else {
       this.overlay.classList.remove(`${CONFIG.CLASS_PREFIX}drawing-mode`);
-      this.snackbar.show('Feedback mode ON', {
+      this.snackbar.show(this.label, {
         type: 'error',
         showExitButton: true,
         onExit: this.onExit
