@@ -2,6 +2,20 @@
 
 All notable changes to Tapko CDN Widget are documented here.
 
+## [4.11.0.0] - 2026-12-29
+
+### Added
+- Comment pins that overlap are grouped into one marker with a count. Click it to see the list and filter by status
+
+### Changed
+- Pins from earlier feedback rounds are hidden
+
+### Fixed
+- A short backend hiccup no longer marks a comment as failed before the retry wait is over
+- "Retry Now" shows "Retrying…", and dismissing the failed banner leaves an "N not sent" button to bring it back
+- Enter and Esc work again in the widget's own fields when the page has keyboard shortcuts
+- Typing Japanese, Chinese or Korean with an input method no longer submits or closes the comment early
+
 ## [4.10.0.0] - 2026-12-28
 
 ### Added
