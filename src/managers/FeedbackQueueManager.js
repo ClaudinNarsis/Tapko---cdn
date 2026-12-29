@@ -336,6 +336,8 @@ class FeedbackQueueManager {
       const stats = await this.getQueueStats();
       if (stats.failed === 0) {
         this.emit('queue:all-completed');
+      } else {
+        this.emit('queue:has-failed');
       }
     }
   }

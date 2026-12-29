@@ -708,7 +708,6 @@ class PinManager {
       if (retryBtn) retryBtn.addEventListener('click', () => {
         const queueId = pinData.queueId || pinData.id;
         if (this.onRetry) this.onRetry(queueId);
-        this.setPinNotSent(pinData.id, false);
         card.remove();
       });
     }
@@ -841,6 +840,7 @@ class PinManager {
     };
 
     textarea.addEventListener('keydown', (e) => {
+      if (e.isComposing || e.keyCode === 229) return; // IME owns the key
       if (e.key === 'Escape') restoreView();
     });
 
@@ -895,7 +895,7 @@ class PinManager {
             <button class="${CONFIG.CLASS_PREFIX}pin-detail-cancel">Cancel</button>
           `;
           textarea.disabled = false;
-          textarea.addEventListener('keydown', (e) => { if (e.key === 'Escape') restoreView(); });
+          textarea.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) restoreView(); });
           actionsEl.querySelector(`.${CONFIG.CLASS_PREFIX}pin-detail-cancel`)
             .addEventListener('click', restoreView);
           actionsEl.querySelector(`.${CONFIG.CLASS_PREFIX}pin-detail-save`)
