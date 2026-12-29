@@ -6,7 +6,8 @@ class SyncStatusIndicator {
   constructor(queueManager) {
     this.queueManager = queueManager;
     this.element = null;
-    this.currentState = 'idle'; // idle, syncing, failed, warning, completed
+    this.currentState = 'idle'; // idle, syncing, failed, retrying, dismissed, warning, completed
+    this.dismissed = false; // failed banner closed while items are still unsent
     this.stats = { current: 0, total: 0, failed: 0 };
     this.autoHideTimer = null;
     this.fadeTimer = null;
@@ -80,12 +81,37 @@ class SyncStatusIndicator {
 
     // Queue empty
     this.queueManager.on('queue:empty', () => {
-      this.hide();
+      if (this.currentState !== 'failed') this._settle();
+    });
+
+    // A run ended with earlier failures still in the queue
+    this.queueManager.on('queue:has-failed', () => {
+      if (this.dismissed) this._settle();
+      else this.showFailed();
+    });
+
+    // "Retry All Failed" in the queue viewer
+    this.queueManager.on('queue:retry-all', ({ count }) => {
+      this.showRetrying(count);
+    });
+
+    // Failed items can be deleted from the queue viewer
+    this.queueManager.on('queue:removed', async () => {
+      if (!this.dismissed && this.currentState !== 'failed') return;
+      const stats = await this.queueManager.getQueueStats();
+      this.stats.failed = stats.failed;
+      if (stats.failed === 0) {
+        this.dismissed = false;
+        this.hide();
+      } else {
+        this.render();
+      }
     });
 
     // Item failed
     this.queueManager.on('queue:item-failed', ({ id, error }) => {
       this.stats.failed++;
+      this.dismissed = false;
       this.showFailed();
     });
 
@@ -120,6 +146,7 @@ class SyncStatusIndicator {
   showCompleted() {
     this._cancelHide();
     this.currentState = 'completed';
+    this.dismissed = false;
     this.render();
     this.show();
 
@@ -142,6 +169,45 @@ class SyncStatusIndicator {
   }
 
   /**
+   * Acknowledge a retry straight away, before the queue reports progress
+   */
+  showRetrying(count) {
+    this.dismissed = false;
+    // Offline, the queue does nothing until the connection returns
+    if (!navigator.onLine) {
+      this.showQueued(count);
+      return;
+    }
+    this._cancelHide();
+    this.currentState = 'retrying';
+    this.render();
+    this.show();
+  }
+
+  /**
+   * Close the failed banner but keep a small button that brings it back
+   */
+  dismissFailed() {
+    this.dismissed = true;
+    this._settle();
+  }
+
+  /**
+   * Where a finished banner goes: away, or back to the "not sent" button
+   * @private
+   */
+  _settle() {
+    if (!this.dismissed) {
+      this.hide();
+      return;
+    }
+    this._cancelHide();
+    this.currentState = 'dismissed';
+    this.render();
+    this.show();
+  }
+
+  /**
    * Show resumed state
    */
   showResumed(count) {
@@ -153,7 +219,7 @@ class SyncStatusIndicator {
 
     // Auto-hide after 3 seconds
     this.autoHideTimer = setTimeout(() => {
-      this.hide();
+      this._settle();
     }, 3000);
   }
 
@@ -169,7 +235,7 @@ class SyncStatusIndicator {
 
     // Auto-hide after 3 seconds
     this.autoHideTimer = setTimeout(() => {
-      this.hide();
+      this._settle();
     }, 3000);
   }
 
@@ -295,7 +361,7 @@ class SyncStatusIndicator {
             <div class="sync-content">
               <div class="sync-message">All feedback synced successfully!</div>
             </div>
-            <button class="sync-close" onclick="this.closest('.tapko-sync-indicator').style.display='none'">
+            <button class="sync-close" aria-label="Dismiss">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="18" y1="6" x2="6" y2="18"/>
                 <line x1="6" y1="6" x2="18" y2="18"/>
@@ -318,11 +384,11 @@ class SyncStatusIndicator {
             <div class="sync-content">
               <div class="sync-message">${this.stats.failed} feedback item${this.stats.failed > 1 ? 's' : ''} failed to sync</div>
               <div class="sync-actions">
-                <button class="sync-retry-btn" onclick="window.Tapko.queueManager.retryFailed()">Retry Now</button>
+                <button class="sync-retry-btn">Retry Now</button>
                 <button class="sync-details-btn" onclick="window.Tapko.showQueueViewer()">View Details</button>
               </div>
             </div>
-            <button class="sync-close" onclick="this.closest('.tapko-sync-indicator').style.display='none'">
+            <button class="sync-close" aria-label="Dismiss">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <line x1="18" y1="6" x2="6" y2="18"/>
                 <line x1="6" y1="6" x2="18" y2="18"/>
@@ -330,6 +396,28 @@ class SyncStatusIndicator {
             </button>
           </div>
         `;
+        break;
+
+      case 'retrying':
+        content = `
+          <div class="sync-indicator-content syncing">
+            <div class="sync-icon">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/>
+              </svg>
+            </div>
+            <div class="sync-content">
+              <div class="sync-message">Retrying…</div>
+              <div class="sync-actions">
+                <button class="sync-retry-btn" disabled>Retry Now</button>
+              </div>
+            </div>
+          </div>
+        `;
+        break;
+
+      case 'dismissed':
+        content = `<button class="sync-reopen">${this.stats.failed} not sent</button>`;
         break;
 
       case 'warning':
@@ -384,7 +472,33 @@ class SyncStatusIndicator {
         break;
     }
 
+    this.element.setAttribute('role', this.currentState === 'failed' ? 'alert' : 'status');
     this.element.innerHTML = content;
+    this._bindActions();
+  }
+
+  /**
+   * @private
+   */
+  _bindActions() {
+    const on = (selector, handler) =>
+      this.element.querySelector(selector)?.addEventListener('click', handler);
+
+    on('.sync-retry-btn', () => {
+      this.showRetrying(this.stats.failed);
+      this.queueManager.retryFailed().catch((error) => {
+        console.error('[SyncStatus] Retry failed:', error);
+        this.showFailed();
+      });
+    });
+    on('.sync-close', () => {
+      if (this.currentState === 'failed') this.dismissFailed();
+      else this.hide();
+    });
+    on('.sync-reopen', () => {
+      this.dismissed = false;
+      this.showFailed();
+    });
   }
 
   /**
@@ -529,6 +643,25 @@ class SyncStatusIndicator {
 
       .sync-details-btn:hover {
         background: #e5e7eb;
+      }
+
+      .sync-retry-btn:disabled {
+        opacity: 0.6;
+        cursor: default;
+      }
+
+      .sync-reopen {
+        display: block;
+        margin-left: auto;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 6px 12px;
+        border-radius: 16px;
+        border: 1px solid #dc2626;
+        background: white;
+        color: #991b1b;
+        cursor: pointer;
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
       }
 
       .sync-close {

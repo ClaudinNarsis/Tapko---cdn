@@ -40,7 +40,7 @@ describe('PinManager "Not sent" pins', () => {
     expect(card.querySelector('.dtc-pin-detail-edit')).toBeNull();
   });
 
-  it('Retry calls onRetry with the queue id and clears the mark', () => {
+  it('Retry calls onRetry with the queue id and keeps the mark until sent', () => {
     const { pm, data } = pinWith();
     pm.onRetry = vi.fn();
     pm.setPinNotSent('q1', true);
@@ -48,7 +48,7 @@ describe('PinManager "Not sent" pins', () => {
     document.body.appendChild(card);
     card.querySelector('.dtc-pin-detail-retry').click();
     expect(pm.onRetry).toHaveBeenCalledWith('q1');
-    expect(data.notSent).toBe(false);
+    expect(data.notSent).toBe(true);
     expect(document.body.contains(card)).toBe(false);
   });
 
@@ -100,6 +100,79 @@ describe('SyncStatusIndicator stale timers', () => {
     ind.showQueued(1);
     vi.advanceTimersByTime(3400);
     expect(ind.element.style.display).toBe('none');
+    ind.destroy();
+  });
+});
+
+describe('SyncStatusIndicator retry and dismiss (#167)', () => {
+  function make(failed = 1) {
+    const handlers = {};
+    const stats = { failed, pending: 0 };
+    const qm = {
+      on: (e, f) => { handlers[e] = f; },
+      getQueueStats: vi.fn(async () => ({ ...stats })),
+      isProcessingQueue: () => false,
+      retryFailed: vi.fn().mockResolvedValue()
+    };
+    const ind = new SyncStatusIndicator(qm);
+    const q = (s) => ind.element.querySelector(s);
+    return { ind, qm, handlers, stats, q };
+  }
+  afterEach(() => { document.body.innerHTML = ''; });
+
+  it('Retry Now shows a disabled "Retrying…" at once', async () => {
+    const { ind, qm, q } = make();
+    await ind.showFailed();
+    expect(ind.element.getAttribute('role')).toBe('alert');
+    q('.sync-retry-btn').click();
+    expect(qm.retryFailed).toHaveBeenCalled();
+    expect(q('.sync-retry-btn').disabled).toBe(true);
+    expect(ind.element.textContent).toContain('Retrying…');
+    expect(ind.element.getAttribute('role')).toBe('status');
+    ind.destroy();
+  });
+
+  it('X leaves a "not sent" button that reopens the banner', async () => {
+    const { ind, handlers, q } = make();
+    await ind.showFailed();
+    expect(q('.sync-close').getAttribute('aria-label')).toBe('Dismiss');
+    q('.sync-close').click();
+    expect(q('.sync-reopen').textContent).toBe('1 not sent');
+    handlers['queue:empty']();
+    expect(q('.sync-reopen')).not.toBeNull();
+    q('.sync-reopen').click();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(ind.currentState).toBe('failed');
+    ind.destroy();
+  });
+
+  it('the button comes back after a later send finishes', async () => {
+    vi.useFakeTimers();
+    const { ind, handlers, q } = make();
+    await ind.showFailed();
+    q('.sync-close').click();
+    handlers['queue:started']({ count: 1 });
+    handlers['queue:has-failed']();
+    vi.advanceTimersByTime(1000);
+    expect(q('.sync-reopen')).not.toBeNull();
+    ind.showQueued(1);
+    vi.advanceTimersByTime(4000);
+    expect(q('.sync-reopen')).not.toBeNull();
+    ind.destroy();
+    vi.useRealTimers();
+  });
+
+  it('queue:empty keeps the failed banner; removing the last failed item clears it', async () => {
+    const { ind, handlers, stats } = make();
+    await ind.showFailed();
+    handlers['queue:empty']();
+    expect(ind.currentState).toBe('failed');
+    ind.dismissFailed();
+    stats.failed = 0;
+    await handlers['queue:removed']({ id: 'q1' });
+    expect(ind.dismissed).toBe(false);
+    expect(ind.element.classList.contains('visible')).toBe(false);
     ind.destroy();
   });
 });
