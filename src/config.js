@@ -3,6 +3,9 @@
  * Central configuration for the widget
  */
 
+const repliesLabel = (n) => `${n} ${n === 1 ? 'reply' : 'replies'}`;
+export { repliesLabel };
+
 export const CONFIG = {
   // Widget version
   VERSION: '1.0.0',

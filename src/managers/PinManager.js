@@ -1,6 +1,6 @@
 import PinStorage from './PinStorage.js';
 import { createElement } from '../utils/dom.js';
-import { CONFIG } from '../config.js';
+import { CONFIG, repliesLabel } from '../config.js';
 import {
   getCurrentDeviceInfo,
   extractFeedbackDeviceInfo,
@@ -285,6 +285,7 @@ class PinManager {
             createdAt: feedback.createdAt || new Date().toISOString(),
             editedAt: feedback.editedAt || null,
             isOwner: feedback.isOwner === true,
+            replyCount: Number(feedback.replyCount) || 0,
             createdInThisBrowser: false
           };
 
@@ -369,6 +370,7 @@ class PinManager {
 
       // Store pin ID as data attribute
       pinElement.setAttribute('data-pin-id', pinData.id);
+      this._markReplies(pinElement, pinData.replyCount);
 
       // Add to shadow DOM
       this.shadowRoot.appendChild(pinElement);
@@ -387,6 +389,23 @@ class PinManager {
     } catch (error) {
       console.error('[PinManager] Failed to render pin:', error);
     }
+  }
+
+  /** Count badge on a dot that has replies (drawn by CSS from data-replies). */
+  _markReplies(element, count) {
+    if (count > 0) {
+      element.dataset.replies = count;
+      element.title = repliesLabel(count);
+    } else {
+      delete element.dataset.replies;
+      element.removeAttribute('title');
+    }
+  }
+
+  /** The public board for this comment, where the replies can be read. */
+  _boardUrl(pinData) {
+    const origin = /\/dev(\/|$)/.test(CONFIG.API.baseUrl) ? 'https://dev.tapko.app' : 'https://tapko.app';
+    return `${origin}/feedbacks/${encodeURIComponent(pinData.projectId)}?item=${encodeURIComponent(pinData.id)}`;
   }
 
   /**
@@ -458,6 +477,9 @@ class PinManager {
       ids.forEach((id, index) => {
         const { element } = this.pins.get(id);
         const isMarker = grouped && index === 0;
+        // A group marker stands for its members, so it carries their replies too.
+        this._markReplies(element, (isMarker ? ids : [id])
+          .reduce((sum, member) => sum + (this.pins.get(member).data.replyCount || 0), 0));
         element.style.display = this.isPinsVisible && index === 0 ? 'block' : 'none';
         element.classList.toggle(`${CONFIG.CLASS_PREFIX}pin-group`, isMarker);
         element.classList.toggle(`${CONFIG.CLASS_PREFIX}not-sent`, index === 0 && notSent);
@@ -706,6 +728,7 @@ class PinManager {
       </div>
       <div class="${CONFIG.CLASS_PREFIX}pin-detail-content">
         <p>${this._escapeHTML(pinData.comment.text)}</p>
+        ${pinData.replyCount > 0 && pinData.projectId ? `<a class="${CONFIG.CLASS_PREFIX}pin-detail-replies" href="${this._escapeHTML(this._boardUrl(pinData))}" target="_blank" rel="noopener">${repliesLabel(Number(pinData.replyCount))} · View</a>` : ''}
       </div>
       ${ownerActions}${notSentActions}
     `;
