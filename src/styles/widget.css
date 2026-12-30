@@ -937,6 +937,32 @@
   word-wrap: break-word;
 }
 
+/* A comment with replies: white badge on the dot, number only. */
+.dtc-comment-pin[data-replies]::before {
+  content: attr(data-replies);
+  position: absolute;
+  left: 7px;
+  bottom: 5px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  box-sizing: border-box;
+  border: 1px solid #4f46e5;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #4f46e5;
+  font: 700 10px/14px system-ui, sans-serif;
+  text-align: center;
+}
+
+.dtc-pin-detail-replies {
+  display: inline-block;
+  margin-top: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #4f46e5;
+}
+
 .dtc-pin-detail-edited {
   display: inline-block;
   padding: 2px 6px;
