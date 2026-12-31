@@ -955,6 +955,12 @@
   text-align: center;
 }
 
+/* A group marker has its own number, so the badge sits clear of it. */
+.dtc-comment-pin.dtc-pin-group[data-replies]::before {
+  left: 14px;
+  bottom: 12px;
+}
+
 .dtc-pin-detail-replies {
   display: inline-block;
   margin-top: 8px;
